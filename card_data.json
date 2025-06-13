@@ -1,0 +1,136 @@
+{
+  "farmer": {
+	"sprite_path": "res://assets/farmer-2.png",
+	"data": {
+	  "name": "Farmer",
+	  "cost": 4,
+	  "attack": 2,
+	  "health": 3,
+	  "description": "A humble farmer who works the land",
+	  "dialogue": "The soil is rich this season. My crops will feed the village well!",
+	}
+  },
+  "fisher": {
+	"sprite_path": "res://assets/fischer-4.png", 
+	"data": {
+	  "name": "Knight",
+	  "cost": 2,
+	  "attack": 3,
+	  "health": 2,
+	  "description": "A brave warrior with sword and shield",
+	  "dialogue": "Chum is my only friend",
+	}
+  },
+  "meditator": {
+	"sprite_path": "res://assets/meditator-2.png",
+	"data": {
+	  "name": "Wizard", 
+	  "cost": 5,
+	  "attack": 1,
+	  "health": 4,
+	  "color": "green",
+	  "description": "Master of arcane arts",
+	  "dialogue": "You are literally being such a gemini right now",
+	}
+  },
+  "scientist": {
+	"sprite_path": "res://assets/scientist-9.png",
+	"data": {
+	  "name": "Wizard", 
+	  "cost": 5,
+	  "attack": 1,
+	  "health": 4,
+	  "description": "Master of arcane arts",
+	  "dialogue": "I should have been a farmer",
+	}
+  },
+  "soldier": {
+	"sprite_path": "res://assets/solder-4.png",
+	"data": {
+	  "name": "Wizard", 
+	  "cost": 5,
+	  "attack": 1,
+	  "health": 4,
+	  "description": "Master of arcane arts",
+	  "dialogue": "*scrolls tiktok insides helmet*",
+	  "effects": ["all_green_plus_one"],
+	}
+  },
+  "dog": {
+	"sprite_path": "res://assets/dog.png",
+	"data": {
+	  "name": "Wizard", 
+	  "cost": 5,
+	  "attack": 1,
+	  "health": 4,
+	  "description": "Master of arcane arts",
+	  "dialogue": "*scrolls tiktok insides helmet*",
+	}
+  },
+  "bananastand": {
+	"sprite_path": "res://assets/bananastand.png",
+	"data": {
+	  "name": "Wizard", 
+	  "cost": 5,
+	  "attack": 1,
+	  "health": 4,
+	  "description": "Master of arcane arts",
+	  "dialogue": "*scrolls tiktok insides helmet*",
+	}
+  },
+  "coalplant": {
+	"sprite_path": "res://assets/coalplant.png",
+	"data": {
+	  "name": "Wizard", 
+	  "cost": 5,
+	  "attack": 1,
+	  "health": 4,
+	  "description": "Master of arcane arts",
+	  "dialogue": "*scrolls tiktok insides helmet*",
+	}
+  },
+  "coolalien": {
+	"sprite_path": "res://assets/coolalien.png",
+	"data": {
+	  "name": "Wizard", 
+	  "cost": 5,
+	  "attack": 1,
+	  "health": 4,
+	  "description": "Master of arcane arts",
+	  "dialogue": "*scrolls tiktok insides helmet*",
+	}
+  },
+  "gatherer": {
+	"sprite_path": "res://assets/gatherer.png",
+	"data": {
+	  "name": "Wizard", 
+	  "cost": 5,
+	  "attack": 1,
+	  "health": 4,
+	  "description": "Master of arcane arts",
+	  "dialogue": "*scrolls tiktok insides helmet*",
+	}
+  },
+  "fertilizer": {
+	"sprite_path": "res://assets/fertilizer.png",
+	"data": {
+	  "name": "Wizard", 
+	  "cost": 5,
+	  "attack": 1,
+	  "health": 4,
+	  "description": "Master of arcane arts",
+	  "dialogue": "*scrolls tiktok insides helmet*",
+	}
+  },
+  "snakecharmer": {
+	"sprite_path": "res://assets/snakecharmer.png",
+	"data": {
+	  "name": "Wizard", 
+	  "cost": 5,
+	  "attack": 1,
+	  "health": 4,
+	  "description": "Master of arcane arts",
+	  "dialogue": "*scrolls tiktok insides helmet*",
+	}
+  }
+}
