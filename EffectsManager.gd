@@ -74,10 +74,10 @@ func all_green_plus_one(triggering_card: Card):
 		var card_color = card.card_data.get("data", {}).get("color", "")
 		if card_color == "green":
 			# Add temporary attack boost
-			if not card.has_meta("temp_attack_bonus"):
-				card.set_meta("temp_attack_bonus", 0)
+			if not card.has_meta("tmp"):
+				card.set_meta("tmp", 0)
 			
-			card.set_meta("temp_attack_bonus", card.get_meta("temp_attack_bonus") + 1)
+			card.set_meta("tmp", card.get_meta("tmp") + 1)
 			affected_count += 1
 			
 			var card_name = card.card_data.get("data", {}).get("name", "Unknown")
@@ -93,4 +93,8 @@ func heal_all_allies(triggering_card: Card):
 func damage_enemy_random(triggering_card: Card):
 	print("Executing damage_enemy_random effect from ", triggering_card.card_data.get("data", {}).get("name", "Unknown"))
 	# Implement random enemy damage here
+	pass
+
+func score(triggering_card: Card):
+	board_scene.current_attack_total += triggering_card.metadata.get("attack", 1) + triggering_card.metadata.get("tmp", 0)
 	pass

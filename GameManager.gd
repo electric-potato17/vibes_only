@@ -12,9 +12,7 @@ func _init(board_ref: Control):
 func execute_turn():
 	print("=== EXECUTING TURN ===")
 	
-	# Step 1: Calculate base attack
-	calculate_attack_total()
-	
+	# Step 1: Calculate base attack	
 	# Step 2: Queue up all card effects (left to right)
 	var all_player_cards = board_scene.player_left_cards + board_scene.player_right_cards
 	effects_manager.queue_card_effects(all_player_cards)

@@ -43,7 +43,10 @@ func _ready():
 	create_starting_hand()
 
 func create_starting_hand():
-	var card_keys = ["farmer", "fisher", "scientist", "meditator", "soldier", "soldier", "snakecharmer", "gatherer", "coolalien", "fertilizer", "coalplant"]
+	var card_keys = ["farmer", 
+	"fisher", "scientist", "meditator", "soldier", "snakecharmer", "gatherer", 
+	"coolalien", "fertilizer", "coalplant", "tractor", "school", "radioactiveguy","pirate",
+	"officer", "mechanic", "mayor", "gatherer", "foodplate","fezsnake","armory","appletree"]
 	
 	for i in range(6):
 		var random_int = randi_range(0, len(card_keys))
