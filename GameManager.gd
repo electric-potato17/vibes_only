@@ -12,16 +12,17 @@ func _init(board_ref: Control):
 func execute_turn():
 	print("=== EXECUTING TURN ===")
 	
-	# Step 1: Calculate base attack	
-	# Step 2: Queue up all card effects (left to right)
 	var all_player_cards = board_scene.player_left_cards + board_scene.player_right_cards
+	
+	# Lock all played cards and remember their sections
+	for card in board_scene.player_left_cards:
+		card.set_locked_section("left")
+	
+	for card in board_scene.player_right_cards:
+		card.set_locked_section("right")
+	
 	effects_manager.queue_card_effects(all_player_cards)
-	
-	# Step 3: Execute all effects in order
 	effects_manager.execute_queued_effects()
-	
-	# Step 4: Recalculate attack after effects
-	#calculate_attack_total()
 	
 	print("=== TURN COMPLETE ===")
 

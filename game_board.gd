@@ -27,7 +27,22 @@ var game_manager: GameManager
 var section_max_cards: int = 7
 var card_overlap_spacing: int = 45
 
+# Add these variables at the top with your other declarations:
+var deck: Deck
+var draw_button: Button
+var deck_info_label: Label
+var max_hand_size: int = 10
+
+var opponent: Opponent
+var opponent_info_label: Label
+
 func _ready():
+	# Initialize deck FIRST
+	deck = Deck.new()
+	
+	# Initialize opponent
+	opponent = Opponent.new(self)
+	
 	# Initialize game manager
 	game_manager = GameManager.new(self)
 	
@@ -39,22 +54,56 @@ func _ready():
 	setup_play_areas()
 	setup_ui()
 	
-	# Create starting hand
+	# Create starting hand FROM DECK
 	create_starting_hand()
 
+
 func create_starting_hand():
-	var card_keys = ["farmer", 
-	"fisher", "scientist", "meditator", "soldier", "snakecharmer", "gatherer", 
-	"coolalien", "fertilizer", "coalplant", "tractor", "school", "radioactiveguy","pirate",
-	"officer", "mechanic", "mayor", "gatherer", "foodplate","fezsnake","armory","appletree"]
+	# Draw initial hand from deck instead of random selection
+	var starting_hand_size = 6
 	
-	for i in range(6):
-		var random_int = randi_range(0, len(card_keys))
-		var card = Card.new(card_keys[random_int % card_keys.size()])
+	for i in range(starting_hand_size):
+		if deck.can_draw():
+			draw_card_to_hand()
+		else:
+			print("Not enough cards in deck for starting hand!")
+			break
+			
+			
+func draw_card_to_hand():
+	"""Draw one card from deck to hand"""
+	if hand_cards.size() >= max_hand_size:
+		print("Hand is full! Cannot draw more cards.")
+		return false
+	
+	if not deck.can_draw():
+		print("Deck is empty! Cannot draw cards.")
+		return false
+	
+	var card_key = deck.draw_card()
+	if card_key != "":
+		var card = Card.new(card_key)
 		hand_cards.append(card)
 		add_child(card)
+		arrange_hand()
+		update_deck_info()
+		return true
 	
-	arrange_hand()
+	return false
+
+func update_deck_info():
+	"""Update the deck information display"""
+	var info = deck.get_deck_info()
+	deck_info_label.text = "Deck: " + str(info.remaining) + "/" + str(info.total_cards)
+
+func _on_draw_button_pressed():
+	print("DRAW button pressed!")
+	var success = draw_card_to_hand()
+	if not success:
+		if hand_cards.size() >= max_hand_size:
+			print("Hand is full!")
+		elif not deck.can_draw():
+			print("Deck is empty!")
 
 func setup_ui():
 	var screen_size = get_viewport().get_visible_rect().size
@@ -67,17 +116,45 @@ func setup_ui():
 	play_button.pressed.connect(_on_play_button_pressed)
 	add_child(play_button)
 	
+	# Draw Button (next to play button)
+	draw_button = Button.new()
+	draw_button.text = "DRAW"
+	draw_button.size = Vector2(100, 50)
+	draw_button.position = Vector2(screen_size.x - 240, screen_size.y - 70)
+	draw_button.pressed.connect(_on_draw_button_pressed)
+	add_child(draw_button)
+	
 	# Attack Counter (bottom left)
 	attack_counter_label = Label.new()
 	attack_counter_label.text = "Attack: 0"
-	attack_counter_label.position = Vector2(20, screen_size.y - 50)
+	attack_counter_label.position = Vector2(20, screen_size.y - 70)
 	attack_counter_label.add_theme_font_size_override("font_size", 24)
 	attack_counter_label.add_theme_color_override("font_color", Color.WHITE)
 	add_child(attack_counter_label)
+	
+	# Deck Info (bottom left, below attack counter)
+	deck_info_label = Label.new()
+	deck_info_label.text = "Deck: 0/0"
+	deck_info_label.position = Vector2(20, screen_size.y - 40)
+	deck_info_label.add_theme_font_size_override("font_size", 18)
+	deck_info_label.add_theme_color_override("font_color", Color.LIGHT_GRAY)
+	add_child(deck_info_label)
+	
+	# Update deck info initially
+	update_deck_info()
+	update_opponent_info()
+
+func update_opponent_info():
+	"""Update opponent information display"""
+	var info = opponent.get_hand_info()
+	#.text = "Opponent: " + str(info.hand_size) + " cards, Deck: " + str(info.deck_remaining)
+
 
 func _on_play_button_pressed():
 	print("PLAY button pressed!")
 	game_manager.execute_turn()
+	opponent.take_turn()
+	update_opponent_info()
 
 func setup_play_areas():
 	var screen_size = get_viewport().get_visible_rect().size
@@ -201,18 +278,49 @@ func on_card_drag_end(card: Card):
 	dragging_card = null
 	var mouse_pos = get_global_mouse_position()
 	
-	# Check drop zones
-	var player_left_rect = Rect2(player_left_area.global_position, player_left_area.size)
-	var player_right_rect = Rect2(player_right_area.global_position, player_right_area.size)
-	
-	if player_left_rect.has_point(mouse_pos) and player_left_cards.size() < section_max_cards:
-		add_card_to_section(card, player_left_cards, player_left_area)
-	elif player_right_rect.has_point(mouse_pos) and player_right_cards.size() < section_max_cards:
-		add_card_to_section(card, player_right_cards, player_right_area)
+	if card.get_locked_section() != "":
+		# For locked cards, normalize the release position to their locked section
+		var normalized_pos: Vector2
+		
+		if card.get_locked_section() == "left":
+			# Clamp to left section bounds
+			var left_rect = Rect2(player_left_area.global_position, player_left_area.size)
+			normalized_pos = Vector2(
+				clamp(mouse_pos.x, left_rect.position.x, left_rect.position.x + left_rect.size.x),
+				clamp(mouse_pos.y, left_rect.position.y, left_rect.position.y + left_rect.size.y)
+			)
+			# Treat as if dropped in left section
+			add_card_to_section(card, player_left_cards, player_left_area)
+			
+		elif card.get_locked_section() == "right":
+			# Clamp to right section bounds
+			var right_rect = Rect2(player_right_area.global_position, player_right_area.size)
+			normalized_pos = Vector2(
+				clamp(mouse_pos.x, right_rect.position.x, right_rect.position.x + right_rect.size.x),
+				clamp(mouse_pos.y, right_rect.position.y, right_rect.position.y + right_rect.size.y)
+			)
+			# Treat as if dropped in right section
+			add_card_to_section(card, player_right_cards, player_right_area)
+		elif card.get_locked_section() == ("enemy_left"):
+			#enemy_left_cards.append(card)
+			arrange_section(enemy_left_cards, enemy_left_area)
+		elif card.get_locked_section() == "enemy_right":
+			#enemy_right_cards.append(card)
+			arrange_section(enemy_right_cards, enemy_right_area)
 	else:
-		# Return to hand
-		hand_cards.append(card)
-		arrange_hand()
+		# Normal unlocked card behavior
+		var player_left_rect = Rect2(player_left_area.global_position, player_left_area.size)
+		var player_right_rect = Rect2(player_right_area.global_position, player_right_area.size)
+		
+		if player_left_rect.has_point(mouse_pos) and player_left_cards.size() < section_max_cards:
+			add_card_to_section(card, player_left_cards, player_left_area)
+		elif player_right_rect.has_point(mouse_pos) and player_right_cards.size() < section_max_cards:
+			add_card_to_section(card, player_right_cards, player_right_area)
+		else:
+			hand_cards.append(card)
+			arrange_hand()
+			
+
 
 func add_card_to_section(card: Card, card_array: Array[Card], play_area: Control):
 	card_array.append(card)

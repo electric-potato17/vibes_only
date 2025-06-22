@@ -160,6 +160,16 @@ func _unhandled_input(event):
 			hide_dialogue()
 			get_viewport().set_input_as_handled()
 
+func set_locked_section(section: String):
+	set_meta("locked_section", section)
+	
+# Helper to get locked section:
+func get_locked_section() -> String:
+	return get_meta("locked_section", "")
+
+func is_card_locked() -> bool:
+	return get_locked_section() != ""
+
 func hide_dialogue():
 	if dialogue_box:
 		dialogue_box.queue_free()
