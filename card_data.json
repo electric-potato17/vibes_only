@@ -264,5 +264,126 @@
 	  "description": "Master of arcane arts",
 	  "dialogue": "*scrolls tiktok insides helmet*",
 	}
+  },
+  "baddie": {
+	"sprite_path": "res://assets/baddie.png",
+	"data": {
+	  "name": "Wizard", 
+	  "cost": 5,
+	  "attack": 1,
+	  "health": 4,
+	  "description": "Master of arcane arts",
+	  "dialogue": "*scrolls tiktok insides helmet*",
+	}
+  },
+  "civil_engineer": {
+	"sprite_path": "res://assets/civil_engineer.png",
+	"data": {
+	  "name": "Wizard", 
+	  "cost": 5,
+	  "attack": 1,
+	  "health": 4,
+	  "description": "Master of arcane arts",
+	  "dialogue": "*scrolls tiktok insides helmet*",
+	}
+  },
+  "historian": {
+	"sprite_path": "res://assets/historian.png",
+	"data": {
+	  "name": "Wizard", 
+	  "cost": 5,
+	  "attack": 1,
+	  "health": 4,
+	  "description": "Master of arcane arts",
+	  "dialogue": "*scrolls tiktok insides helmet*",
+	}
+  },
+  "agent": {
+	"sprite_path": "res://assets/agent.png",
+	"data": {
+	  "name": "Wizard", 
+	  "cost": 5,
+	  "attack": 1,
+	  "health": 4,
+	  "description": "Master of arcane arts",
+	  "dialogue": "*scrolls tiktok insides helmet*",
+	}
+  },
+  "child": {
+	"sprite_path": "res://assets/child.png",
+	"data": {
+	  "name": "Wizard", 
+	  "cost": 5,
+	  "attack": 1,
+	  "health": 4,
+	  "description": "Master of arcane arts",
+	  "dialogue": "*scrolls tiktok insides helmet*",
+	}
+  },
+  "explorer": {
+	"sprite_path": "res://assets/explorer.png",
+	"data": {
+	  "name": "Wizard", 
+	  "cost": 5,
+	  "attack": 1,
+	  "health": 4,
+	  "description": "Master of arcane arts",
+	  "dialogue": "*scrolls tiktok insides helmet*",
+	}
+  },
+  "rocket_scientist": {
+	"sprite_path": "res://assets/rocket_scientist.png",
+	"data": {
+	  "name": "Wizard", 
+	  "cost": 5,
+	  "attack": 1,
+	  "health": 4,
+	  "description": "Master of arcane arts",
+	  "dialogue": "*scrolls tiktok insides helmet*",
+	}
+  },
+  "genetic_scientist": {
+	"sprite_path": "res://assets/genetic_scientist.png",
+	"data": {
+	  "name": "Wizard", 
+	  "cost": 5,
+	  "attack": 1,
+	  "health": 4,
+	  "description": "Master of arcane arts",
+	  "dialogue": "*scrolls tiktok insides helmet*",
+	}
+  },
+  "cowboy": {
+	"sprite_path": "res://assets/cowboy.png",
+	"data": {
+	  "name": "Wizard", 
+	  "cost": 5,
+	  "attack": 1,
+	  "health": 4,
+	  "description": "Master of arcane arts",
+	  "dialogue": "*scrolls tiktok insides helmet*",
+	}
+  },
+  "teacher": {
+	"sprite_path": "res://assets/teacher.png",
+	"data": {
+	  "name": "Wizard", 
+	  "cost": 5,
+	  "attack": 1,
+	  "health": 4,
+	  "description": "Master of arcane arts",
+	  "dialogue": "*scrolls tiktok insides helmet*",
+	}
+  },
+  "chad": {
+	"sprite_path": "res://assets/chad.png",
+	"data": {
+	  "name": "Wizard", 
+	  "cost": 5,
+	  "attack": 1,
+	  "health": 4,
+	  "description": "Master of arcane arts",
+	  "dialogue": "*scrolls tiktok insides helmet*",
+	}
   }
 }

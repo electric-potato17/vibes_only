@@ -57,6 +57,24 @@ func _ready():
 	# Create starting hand FROM DECK
 	create_starting_hand()
 
+func reset():
+	deck = Deck.new()
+	
+	# Initialize opponent
+	opponent = Opponent.new(self)
+	# Initialize game manager
+	game_manager = GameManager.new(self)
+	
+	# Set up hand position
+	destroy_all_cards()
+	hand_center_x = get_viewport().get_visible_rect().size.x / 2
+	hand_y = get_viewport().get_visible_rect().size.y - 10
+	# Create play areas and UI
+	setup_play_areas()
+	setup_ui()
+	
+	# Create starting hand FROM DECK
+	create_starting_hand()
 
 func create_starting_hand():
 	# Draw initial hand from deck instead of random selection
@@ -345,3 +363,39 @@ func _unhandled_input(event):
 		for card in hand_cards:
 			if card.dialogue_box:
 				card.hide_dialogue()
+
+
+func destroy_all_cards(animate: bool = true):
+	"""Remove all cards from all positions"""
+	print("Destroying all cards...")
+	
+	# Combine all card arrays
+	var all_card_arrays = [
+		player_left_cards,
+		player_right_cards, 
+		enemy_left_cards,
+		enemy_right_cards
+	]
+	
+	for card_array in all_card_arrays:
+		await destroy_cards_in_array(card_array, animate)
+
+func destroy_cards_in_array(card_array: Array[Card], animate: bool = true):
+	"""Destroy all cards in a specific array"""
+	if card_array.size() == 0:
+		return
+	
+	print("Destroying ", card_array.size(), " cards")
+	
+	# Loop through array backwards to avoid index issues
+	for i in range(card_array.size() - 1, -1, -1):
+		var card = card_array[i]
+		if card and is_instance_valid(card):
+			if animate:
+				card.destroy_card()  # Animated removal
+				await get_tree().create_timer(0.06).timeout  # Small delay between destroys
+			else:
+				card.banish_card()  # Instant removal
+	
+	# Clear the array
+	card_array.clear()

@@ -4,6 +4,8 @@ extends RefCounted
 
 var board_scene: Control
 var effects_manager: EffectsManager
+var is_game_over: bool = false
+var game_over_overlay: Control
 
 func _init(board_ref: Control):
 	board_scene = board_ref
@@ -12,8 +14,7 @@ func _init(board_ref: Control):
 func execute_turn():
 	print("=== EXECUTING TURN ===")
 	
-	var all_player_cards = board_scene.player_left_cards + board_scene.player_right_cards
-	
+	var all_player_cards = board_scene.player_left_cards + board_scene.player_right_cards	
 	# Lock all played cards and remember their sections
 	for card in board_scene.player_left_cards:
 		card.set_locked_section("left")
@@ -24,6 +25,14 @@ func execute_turn():
 	effects_manager.queue_card_effects(all_player_cards)
 	effects_manager.execute_queued_effects()
 	
+	var all_enemy_cards = board_scene.enemy_left_cards + board_scene.enemy_right_cards
+	effects_manager.queue_card_effects(all_enemy_cards)
+	effects_manager.execute_queued_effects()
+	trigger_game_over()
+	#if board_scene.current_attack_total > 20:
+	#trigger_game_over()
+	#if board_scene.enemy_attack_total > 20:
+	#	trigger_game_over()
 	print("=== TURN COMPLETE ===")
 
 func calculate_attack_total():
@@ -51,3 +60,130 @@ func calculate_attack_total():
 	
 	# Update the counter display
 	board_scene.attack_counter_label.text = "Attack: " + str(board_scene.current_attack_total)
+
+# Alternative: Simple overlay approach
+
+func trigger_game_over():
+	"""Handle game over with simple overlay and buttons"""
+	is_game_over = true
+	
+	# Randomly decide victory or defeat
+	var is_victory = randi() % 2 == 0  # 50/50 chance
+	var result_text = "VICTORY!" if is_victory else "DEFEAT!"
+	var final_score = board_scene.current_attack_total if board_scene else 0
+	
+	print("Game Over! Result: ", result_text, " Score: ", final_score)
+	
+	# Create dark overlay background
+	var overlay = ColorRect.new()
+	overlay.color = Color(0, 0, 0, 0.8)  # Dark semi-transparent
+	overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	overlay.name = "GameOverOverlay"
+	
+	# Create main container for centering
+	var center_container = CenterContainer.new()
+	center_container.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	
+	# Create content panel
+	var panel = VBoxContainer.new()
+	panel.add_theme_constant_override("separation", 30)
+	
+	# Game over title
+	var title_label = Label.new()
+	title_label.text = "GAME OVER"
+	title_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title_label.add_theme_font_size_override("font_size", 48)
+	title_label.add_theme_color_override("font_color", Color.WHITE)
+	
+	# Result label
+	var result_label = Label.new()
+	result_label.text = result_text
+	result_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	result_label.add_theme_font_size_override("font_size", 36)
+	if is_victory:
+		result_label.add_theme_color_override("font_color", Color.GOLD)
+	else:
+		result_label.add_theme_color_override("font_color", Color.CRIMSON)
+	
+	# Score label
+	var score_label = Label.new()
+	score_label.text = "Final Score: " + str(final_score)
+	score_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	score_label.add_theme_font_size_override("font_size", 24)
+	score_label.add_theme_color_override("font_color", Color.WHITE)
+	
+	# Button container
+	var button_container = HBoxContainer.new()
+	button_container.alignment = BoxContainer.ALIGNMENT_CENTER
+	button_container.add_theme_constant_override("separation", 40)
+	
+	# Play Again button
+	var play_again_btn = Button.new()
+	play_again_btn.text = "Play Again"
+	play_again_btn.custom_minimum_size = Vector2(150, 50)
+	play_again_btn.add_theme_font_size_override("font_size", 20)
+	play_again_btn.pressed.connect(play_again)
+	
+	# Main Menu button
+	var main_menu_btn = Button.new()
+	main_menu_btn.text = "Main Menu"
+	main_menu_btn.custom_minimum_size = Vector2(150, 50)
+	main_menu_btn.add_theme_font_size_override("font_size", 20)
+	main_menu_btn.pressed.connect(main_menu)
+	
+	# Add buttons to container
+	button_container.add_child(play_again_btn)
+	button_container.add_child(main_menu_btn)
+	
+	# Add everything to panel
+	panel.add_child(title_label)
+	panel.add_child(result_label)
+	panel.add_child(score_label)
+	panel.add_child(button_container)
+	
+	# Add to containers
+	center_container.add_child(panel)
+	overlay.add_child(center_container)
+	
+	# Add overlay to scene
+	board_scene.add_child(overlay)
+	game_over_overlay = overlay
+
+func _input(event):
+	"""Handle input during game over"""
+	if is_game_over and game_over_overlay:
+		if event.is_action_pressed("ui_accept"):  # SPACE key
+			play_again()
+		elif event.is_action_pressed("ui_cancel"):  # ESC key
+			main_menu()
+
+func play_again():
+	"""Reset and start new game"""
+	print("Player chose to play again")
+	
+	# Remove overlay
+	if game_over_overlay:
+		game_over_overlay.queue_free()
+		game_over_overlay = null
+	
+	# Reset game state
+	is_game_over = false
+	
+	# Reset your game board
+	if board_scene:
+		print("PLAY AGAIN!")
+		board_scene.reset()  # Your new reset function!
+	
+	print("New game started!")
+
+func main_menu():
+	"""Handle main menu (placeholder)"""
+	print("Player chose main menu (not implemented yet)")
+	
+	# Remove overlay
+	if game_over_overlay:
+		game_over_overlay.queue_free()
+		game_over_overlay = null
+	
+	is_game_over = false
+	
