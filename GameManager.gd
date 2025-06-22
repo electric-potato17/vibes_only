@@ -28,11 +28,10 @@ func execute_turn():
 	var all_enemy_cards = board_scene.enemy_left_cards + board_scene.enemy_right_cards
 	effects_manager.queue_card_effects(all_enemy_cards)
 	effects_manager.execute_queued_effects()
-	trigger_game_over()
-	#if board_scene.current_attack_total > 20:
-	#trigger_game_over()
-	#if board_scene.enemy_attack_total > 20:
-	#	trigger_game_over()
+	if board_scene.current_attack_total > 20:
+		trigger_game_over()
+	if board_scene.enemy_attack_total > 20:
+		trigger_game_over()
 	print("=== TURN COMPLETE ===")
 
 func calculate_attack_total():

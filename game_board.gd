@@ -21,6 +21,7 @@ var hand_center_x: float
 var hand_y: float
 var dragging_card: Card = null
 var current_attack_total: int = 0
+var enemy_attack_total: int = 0
 var game_manager: GameManager
 
 # Settings
