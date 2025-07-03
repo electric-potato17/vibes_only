@@ -7,7 +7,7 @@
 	  "attack": 2,
 	  "health": 3,
 	  "description": "A humble farmer who works the land",
-	  "effects": ["score", "turn_right_green"],
+	  "effects": ["score"],
 	  "dialogue": "The soil is rich this season. My crops will feed the village well!",
 	  "duration": 1
 	}
@@ -19,7 +19,7 @@
 	  "cost": 2,
 	  "attack": 3,
 	  "health": 2,
-	  "effects": ["score", "turn_right_green"],
+	  "effects": ["score"],
 	  "description": "A brave warrior with sword and shield",
 	  "dialogue": "Chum is my only friend",
 	  "duration": 1

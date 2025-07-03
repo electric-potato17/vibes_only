@@ -6,6 +6,8 @@ var hand_cards: Array[Card] = []
 var player_cards: Array[Card] = []
 var enemy_cards: Array[Card] = []
 
+var player_draw_limit: int = 2
+
 # UI Elements
 var player_area: Control
 var enemy_area: Control
@@ -33,9 +35,17 @@ var max_hand_size: int = 10
 var opponent: Opponent
 var opponent_info_label: Label
 
+
 func _ready():
 	# Initialize deck FIRST
-	deck = Deck.new()
+	var farmer_deck: Array[String] = [
+		"farmer", "farmer", "farmer", "farmer", "farmer",
+		"fisher", "fisher", "fisher", "fertilizer", "tractor",
+		"tractor", "dog", "cowboy", "appletree", 
+		"gatherer","gatherer", "gatherer", 
+		"glassplant", "glassplant", "glassplant"
+	]
+	deck = Deck.new(farmer_deck)
 	
 	# Initialize opponent
 	opponent = Opponent.new(self)
@@ -132,12 +142,12 @@ func setup_ui():
 	add_child(play_button)
 	
 	# Draw Button (next to play button)
-	draw_button = Button.new()
-	draw_button.text = "DRAW"
-	draw_button.size = Vector2(100, 50)
-	draw_button.position = Vector2(screen_size.x - 240, screen_size.y - 70)
-	draw_button.pressed.connect(_on_draw_button_pressed)
-	add_child(draw_button)
+	#draw_button = Button.new()
+	#draw_button.text = "DRAW"
+	#draw_button.size = Vector2(100, 50)
+	#draw_button.position = Vector2(screen_size.x - 240, screen_size.y - 70)
+	#draw_button.pressed.connect(_on_draw_button_pressed)
+	#add_child(draw_button)
 	
 	# Attack Counter (bottom left)
 	attack_counter_label = Label.new()

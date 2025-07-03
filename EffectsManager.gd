@@ -84,7 +84,8 @@ func execute_queued_effects():
 		update_board_state()
 		
 		# Execute the effect
-		effect.call()
+		print("CALL FUNC")
+		await effect.callv([board_state])  # Use callv with array!
 	queued_effects.clear()
 
 
@@ -92,7 +93,7 @@ func update_board_state():
 	# Create a comprehensive board state that effects can access
 	board_state = {
 		"player_cards": board_scene.player_cards,
-		"enemy_cards": board_scene.enemy_left_cards,
+		"enemy_cards": board_scene.enemy_cards,
 		"current_attack_total": board_scene.current_attack_total,
 		"board_scene": board_scene
 	}
@@ -102,7 +103,7 @@ func all_green_plus_one(triggering_card: Card):
 	print("Executing all_green_plus_one effect from ", triggering_card.card_data.get("data", {}).get("name", "Unknown"))
 	
 	var affected_count = 0
-	for card in board_state.all_player_cards:
+	for card in board_state.player_cards:
 		var card_color = card.card_data.get("data", {}).get("color", "")
 		if card_color == "green":
 			# Add temporary attack boost
@@ -117,17 +118,17 @@ func all_green_plus_one(triggering_card: Card):
 	
 	print("  Affected ", affected_count, " green cards")
 
-func heal_all_allies(triggering_card: Card):
+func heal_all_allies(triggering_card: Card, board_state: Dictionary):
 	print("Executing heal_all_allies effect from ", triggering_card.card_data.get("data", {}).get("name", "Unknown"))
 	# Implement healing logic here
 	pass
 
-func damage_enemy_random(triggering_card: Card):
+func damage_enemy_random(triggering_card: Card, board_state: Dictionary):
 	print("Executing damage_enemy_random effect from ", triggering_card.card_data.get("data", {}).get("name", "Unknown"))
 	# Implement random enemy damage here
 	pass
 
-func score(triggering_card: Card):
+func score(triggering_card: Card, board_state: Dictionary):
 	board_scene.current_attack_total += triggering_card.metadata.get("attack", 1) + triggering_card.metadata.get("tmp", 0)
 	pass
 
@@ -252,7 +253,7 @@ func get_opponent_cards_by_name(card_type: String) -> Array[Card]:
 # STAT-BASED FILTERING
 func get_player_cards_with_attack_greater_than(min_attack: int) -> Array[Card]:
 	"""Get player cards with attack > specified value"""
-	var all_player_cards = board_scene.player_left_cards + board_scene.player_right_cards
+	var all_player_cards = board_scene.player_cards
 	var matching_cards: Array[Card] = []
 	
 	for card in all_player_cards:
@@ -263,7 +264,7 @@ func get_player_cards_with_attack_greater_than(min_attack: int) -> Array[Card]:
 
 func get_opponent_cards_with_health_less_than(max_health: int) -> Array[Card]:
 	"""Get opponent cards with health < specified value"""
-	var all_enemy_cards = board_scene.enemy_left_cards + board_scene.enemy_right_cards
+	var all_enemy_cards = board_scene.enemy_cards
 	var matching_cards: Array[Card] = []
 	
 	for card in all_enemy_cards:
@@ -281,17 +282,11 @@ func get_cards_to_left_of(target_card: Card, max_count: int = -1) -> Array[Card]
 	var target_index = -1
 	
 	# Find which array the target card is in
-	if target_card in board_scene.player_left_cards:
-		target_array = board_scene.player_left_cards
+	if target_card in board_scene.player_cards:
+		target_array = board_scene.player_cards
 		target_index = target_array.find(target_card)
-	elif target_card in board_scene.player_right_cards:
-		target_array = board_scene.player_right_cards
-		target_index = target_array.find(target_card)
-	elif target_card in board_scene.enemy_left_cards:
-		target_array = board_scene.enemy_left_cards
-		target_index = target_array.find(target_card)
-	elif target_card in board_scene.enemy_right_cards:
-		target_array = board_scene.enemy_right_cards
+	elif target_card in board_scene.player_cards:
+		target_array = board_scene.player_cards
 		target_index = target_array.find(target_card)
 	
 	if target_index > 0:  # If not the leftmost card
@@ -308,17 +303,11 @@ func get_cards_to_right_of(target_card: Card, max_count: int = -1) -> Array[Card
 	var target_index = -1
 	
 	# Find which array the target card is in
-	if target_card in board_scene.player_left_cards:
-		target_array = board_scene.player_left_cards
+	if target_card in board_scene.player_cards:
+		target_array = board_scene.player_cards
 		target_index = target_array.find(target_card)
-	elif target_card in board_scene.player_right_cards:
-		target_array = board_scene.player_right_cards
-		target_index = target_array.find(target_card)
-	elif target_card in board_scene.enemy_left_cards:
-		target_array = board_scene.enemy_left_cards
-		target_index = target_array.find(target_card)
-	elif target_card in board_scene.enemy_right_cards:
-		target_array = board_scene.enemy_right_cards
+	elif target_card in board_scene.enemycards:
+		target_array = board_scene.enemycards
 		target_index = target_array.find(target_card)
 	
 	if target_index >= 0 and target_index < target_array.size() - 1:  # If not the rightmost card
@@ -344,14 +333,10 @@ func get_cards_in_range(target_card: Card, range_left: int, range_right: int) ->
 
 func get_cards_opposite_section(target_card: Card) -> Array[Card]:
 	"""Get all cards in the section opposite to target card"""
-	if target_card in board_scene.player_left_cards:
-		return board_scene.enemy_left_cards.duplicate()
-	elif target_card in board_scene.player_right_cards:
-		return board_scene.enemy_right_cards.duplicate()
-	elif target_card in board_scene.enemy_left_cards:
-		return board_scene.player_left_cards.duplicate()
-	elif target_card in board_scene.enemy_right_cards:
-		return board_scene.player_right_cards.duplicate()
+	if target_card in board_scene.player_cards:
+		return board_scene.enemy_cards.duplicate()
+	elif target_card in board_scene.enemy_cards:
+		return board_scene.player_cards.duplicate()
 	
 	return []
 
@@ -437,10 +422,10 @@ func buff_adjacent_allies(target_card: Card, stat_name: String, buff_amount: int
 	var allied_adjacent: Array[Card] = []
 	
 	# Filter for allies only (same team as target card)
-	var target_is_player = target_card in (board_scene.player_left_cards + board_scene.player_right_cards)
+	var target_is_player = target_card in (board_scene.player_cards)
 	
 	for card in adjacent:
-		var card_is_player = card in (board_scene.player_left_cards + board_scene.player_right_cards)
+		var card_is_player = card in (board_scene.player_cards)
 		if card_is_player == target_is_player:  # Same team
 			allied_adjacent.append(card)
 	

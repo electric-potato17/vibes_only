@@ -42,8 +42,17 @@ func execute_turn():
 	print("=== TURN COMPLETE ===")
 	if board_scene.current_attack_total > 20:
 		trigger_game_over()
-	if board_scene.enemy_attack_total > 20:
+	elif board_scene.enemy_attack_total > 20:
 		trigger_game_over()
+	else:
+		for i in board_scene.player_draw_limit:
+			var success = board_scene.draw_card_to_hand()
+		  
+			if not success:
+				if board_scene.hand_cards.size() >= board_scene.max_hand_size:
+					print("Hand is full!")
+				elif not board_scene.deck.can_draw():
+					print("Deck is empty!")
 
 
 func calculate_attack_total():
