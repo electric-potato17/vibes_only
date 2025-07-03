@@ -165,31 +165,10 @@ func get_cards_with_property(cards: Array[Card], property_name: String, property
 
 # PLAYER CARD HELPERS
 func get_player_cards_with_property(property_name: String, property_value = null) -> Array[Card]:
-	"""Get all player cards (left + right sections) with specific property"""
-	var all_player_cards = board_scene.player_left_cards + board_scene.player_right_cards
-	return get_cards_with_property(all_player_cards, property_name, property_value)
+	return get_cards_with_property(board_scene.player_cards, property_name, property_value)
 
-func get_player_left_cards_with_property(property_name: String, property_value = null) -> Array[Card]:
-	"""Get player left section cards with specific property"""
-	return get_cards_with_property(board_scene.player_left_cards, property_name, property_value)
-
-func get_player_right_cards_with_property(property_name: String, property_value = null) -> Array[Card]:
-	"""Get player right section cards with specific property"""
-	return get_cards_with_property(board_scene.player_right_cards, property_name, property_value)
-
-# OPPONENT CARD HELPERS
 func get_opponent_cards_with_property(property_name: String, property_value = null) -> Array[Card]:
-	"""Get all opponent cards (left + right sections) with specific property"""
-	var all_enemy_cards = board_scene.enemy_left_cards + board_scene.enemy_right_cards
-	return get_cards_with_property(all_enemy_cards, property_name, property_value)
-
-func get_opponent_left_cards_with_property(property_name: String, property_value = null) -> Array[Card]:
-	"""Get opponent left section cards with specific property"""
-	return get_cards_with_property(board_scene.enemy_left_cards, property_name, property_value)
-
-func get_opponent_right_cards_with_property(property_name: String, property_value = null) -> Array[Card]:
-	"""Get opponent right section cards with specific property"""
-	return get_cards_with_property(board_scene.enemy_right_cards, property_name, property_value)
+	return get_cards_with_property(board_scene.enemy_cards, property_name, property_value)
 
 # ADVANCED FILTERING
 func get_cards_with_multiple_properties(cards: Array[Card], properties: Dictionary) -> Array[Card]:

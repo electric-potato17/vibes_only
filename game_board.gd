@@ -3,16 +3,12 @@ extends Control
 
 # Card arrays
 var hand_cards: Array[Card] = []
-var player_left_cards: Array[Card] = []
-var player_right_cards: Array[Card] = []
-var enemy_left_cards: Array[Card] = []
-var enemy_right_cards: Array[Card] = []
+var player_cards: Array[Card] = []
+var enemy_cards: Array[Card] = []
 
 # UI Elements
-var player_left_area: Control
-var player_right_area: Control
-var enemy_left_area: Control
-var enemy_right_area: Control
+var player_area: Control
+var enemy_area: Control
 var play_button: Button
 var attack_counter_label: Label
 
@@ -25,7 +21,7 @@ var enemy_attack_total: int = 0
 var game_manager: GameManager
 
 # Settings
-var section_max_cards: int = 7
+var section_max_cards: int = 10
 var card_overlap_spacing: int = 45
 
 # Add these variables at the top with your other declarations:
@@ -177,21 +173,17 @@ func _on_play_button_pressed():
 
 func setup_play_areas():
 	var screen_size = get_viewport().get_visible_rect().size
-	var section_width = (screen_size.x - 150) / 2
+	var section_width = screen_size.x - 100  # Much wider for 10 cards
 	var section_height = 140
 	
-	# Player sections (bottom)
+	# Player area (bottom)
 	var player_y = screen_size.y - 400
+	player_area = create_play_area(Vector2(50, player_y), Vector2(section_width, section_height), Color(0.7, 0.9, 0.7, 0.8))
 	
-	player_left_area = create_play_area(Vector2(50, player_y), Vector2(section_width, section_height), Color(0.7, 0.9, 0.7, 0.8))
-	player_right_area = create_play_area(Vector2(75 + section_width, player_y), Vector2(section_width, section_height), Color(0.7, 0.9, 0.7, 0.8))
-	
-	# Enemy sections (top)
+	# Enemy area (top) 
 	var enemy_y = 80
+	enemy_area = create_play_area(Vector2(50, enemy_y), Vector2(section_width, section_height), Color(0.9, 0.7, 0.7, 0.8))
 	
-	enemy_left_area = create_play_area(Vector2(50, enemy_y), Vector2(section_width, section_height), Color(0.9, 0.7, 0.7, 0.8))
-	enemy_right_area = create_play_area(Vector2(75 + section_width, enemy_y), Vector2(section_width, section_height), Color(0.9, 0.7, 0.7, 0.8))
-
 func create_play_area(pos: Vector2, size: Vector2, color: Color) -> Control:
 	var area = Control.new()
 	area.position = pos
@@ -281,18 +273,12 @@ func remove_card_from_current_location(card: Card):
 		arrange_hand()
 		return
 	
-	index = player_left_cards.find(card)
+	index = player_area.find(card)
 	if index >= 0:
-		player_left_cards.remove_at(index)
-		arrange_section(player_left_cards, player_left_area)
+		player_area.remove_at(index)
+		arrange_section(player_cards, player_area)
 		return
 		
-	index = player_right_cards.find(card)
-	if index >= 0:
-		player_right_cards.remove_at(index)
-		arrange_section(player_right_cards, player_right_area)
-		return
-
 func on_card_drag_end(card: Card):
 	dragging_card = null
 	var mouse_pos = get_global_mouse_position()
@@ -301,44 +287,34 @@ func on_card_drag_end(card: Card):
 		# For locked cards, normalize the release position to their locked section
 		var normalized_pos: Vector2
 		
-		if card.get_locked_section() == "left":
-			# Clamp to left section bounds
-			var left_rect = Rect2(player_left_area.global_position, player_left_area.size)
+		if card.get_locked_section() == "player":
+			# Clamp to player section bounds
+			var rect = Rect2(player_area.global_position, player_area.size)
 			normalized_pos = Vector2(
-				clamp(mouse_pos.x, left_rect.position.x, left_rect.position.x + left_rect.size.x),
-				clamp(mouse_pos.y, left_rect.position.y, left_rect.position.y + left_rect.size.y)
+				clamp(mouse_pos.x, rect.position.x, rect.position.x + rect.size.x),
+				clamp(mouse_pos.y, rect.position.y, rect.position.y + rect.size.y)
 			)
-			# Treat as if dropped in left section
-			add_card_to_section(card, player_left_cards, player_left_area)
+			# Treat as if dropped in player section
+			add_card_to_section(card, player_cards, player_area)
 			
-		elif card.get_locked_section() == "right":
-			# Clamp to right section bounds
-			var right_rect = Rect2(player_right_area.global_position, player_right_area.size)
+		elif card.get_locked_section() == "enemy":
+			# Clamp to enemy section bounds
+			var enemy_rect = Rect2(enemy_area.global_position, enemy_area.size)
 			normalized_pos = Vector2(
-				clamp(mouse_pos.x, right_rect.position.x, right_rect.position.x + right_rect.size.x),
-				clamp(mouse_pos.y, right_rect.position.y, right_rect.position.y + right_rect.size.y)
+				clamp(mouse_pos.x, enemy_rect.position.x, enemy_rect.position.x + enemy_rect.size.x),
+				clamp(mouse_pos.y, enemy_rect.position.y, enemy_rect.position.y + enemy_rect.size.y)
 			)
-			# Treat as if dropped in right section
-			add_card_to_section(card, player_right_cards, player_right_area)
-		elif card.get_locked_section() == ("enemy_left"):
-			#enemy_left_cards.append(card)
-			arrange_section(enemy_left_cards, enemy_left_area)
-		elif card.get_locked_section() == "enemy_right":
-			#enemy_right_cards.append(card)
-			arrange_section(enemy_right_cards, enemy_right_area)
+			# Treat as if dropped in enemy section
+			add_card_to_section(card, enemy_cards, enemy_area)
 	else:
 		# Normal unlocked card behavior
-		var player_left_rect = Rect2(player_left_area.global_position, player_left_area.size)
-		var player_right_rect = Rect2(player_right_area.global_position, player_right_area.size)
+		var player_rect = Rect2(player_area.global_position, player_area.size)
 		
-		if player_left_rect.has_point(mouse_pos) and player_left_cards.size() < section_max_cards:
-			add_card_to_section(card, player_left_cards, player_left_area)
-		elif player_right_rect.has_point(mouse_pos) and player_right_cards.size() < section_max_cards:
-			add_card_to_section(card, player_right_cards, player_right_area)
+		if player_rect.has_point(mouse_pos) and player_cards.size() < section_max_cards:
+			add_card_to_section(card, player_cards, player_area)
 		else:
 			hand_cards.append(card)
 			arrange_hand()
-			
 
 
 func add_card_to_section(card: Card, card_array: Array[Card], play_area: Control):
@@ -372,10 +348,8 @@ func destroy_all_cards(animate: bool = true):
 	
 	# Combine all card arrays
 	var all_card_arrays = [
-		player_left_cards,
-		player_right_cards, 
-		enemy_left_cards,
-		enemy_right_cards
+		player_cards,
+		enemy_cards, 
 	]
 	
 	for card_array in all_card_arrays:

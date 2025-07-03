@@ -14,25 +14,27 @@ func _init(board_ref: Control):
 func execute_turn():
 	print("=== EXECUTING TURN ===")
 	
-	var all_player_cards = board_scene.player_left_cards + board_scene.player_right_cards	
-	# Lock all played cards and remember their sections
-	for card in board_scene.player_left_cards:
-		card.set_locked_section("left")
+	# Lock all played cards
+	for card in board_scene.player_cards:
+		card.set_locked_section("player")
 	
-	for card in board_scene.player_right_cards:
-		card.set_locked_section("right")
+	for card in board_scene.enemy_cards:
+		card.set_locked_section("enemy")
 	
-	effects_manager.queue_card_effects(all_player_cards)
+	effects_manager.queue_card_effects(board_scene.player_cards)
 	effects_manager.execute_queued_effects()
 	
-	var all_enemy_cards = board_scene.enemy_left_cards + board_scene.enemy_right_cards
-	effects_manager.queue_card_effects(all_enemy_cards)
+	print("=== TURN COMPLETE ===")
+	
+	effects_manager.queue_card_effects(board_scene.enemy_cards)
 	effects_manager.execute_queued_effects()
+	
+	print("=== TURN COMPLETE ===")
 	if board_scene.current_attack_total > 20:
 		trigger_game_over()
 	if board_scene.enemy_attack_total > 20:
 		trigger_game_over()
-	print("=== TURN COMPLETE ===")
+
 
 func calculate_attack_total():
 	board_scene.current_attack_total = 0

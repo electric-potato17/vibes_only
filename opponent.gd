@@ -52,33 +52,24 @@ func play_random_card():
 	# Choose random section (left or right)
 	var play_left = randi() % 2 == 0
 	
-	if play_left and board_scene.enemy_left_cards.size() < board_scene.section_max_cards:
-		play_card_to_section(card_key, "enemy_left")
-	elif board_scene.enemy_right_cards.size() < board_scene.section_max_cards:
-		play_card_to_section(card_key, "enemy_right")
+	if play_left and board_scene.enemy_cards.size() < board_scene.section_max_cards:
+		play_card_to_section(card_key, "enemy")
 	else:
 		# Both sections full, try the other one
-		if board_scene.enemy_left_cards.size() < board_scene.section_max_cards:
-			play_card_to_section(card_key, "enemy_left")
+		if board_scene.enemy_cards.size() < board_scene.section_max_cards:
+			play_card_to_section(card_key, "enemy")
 		else:
 			print("Opponent sections are full! Card returned to hand.")
 			hand_cards.append(card_key)
 
 func play_card_to_section(card_key: String, section: String):
-	"""Create and place a card in the specified enemy section"""
 	var card = Card.new(card_key)
 	board_scene.add_child(card)
 	
-	if section == "enemy_left":
-		board_scene.enemy_left_cards.append(card)
-		board_scene.arrange_section(board_scene.enemy_left_cards, board_scene.enemy_left_area)
-		print("Opponent played ", card_key, " to left section")
-	elif section == "enemy_right":
-		board_scene.enemy_right_cards.append(card)
-		board_scene.arrange_section(board_scene.enemy_right_cards, board_scene.enemy_right_area)
-		print("Opponent played ", card_key, " to right section")
-	card.set_locked_section(section)
-
+	board_scene.enemy_cards.append(card)
+	card.set_locked_section("enemy")
+	board_scene.arrange_section(board_scene.enemy_cards, board_scene.enemy_area)
+	print("Opponent played ", card_key)
 
 func draw_card():
 	"""Draw a card from deck to hand"""
