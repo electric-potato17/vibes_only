@@ -191,20 +191,24 @@ func _on_global_input(event):
 
 
 func remove_card(animate: bool = true, animation_type: String = "fade"):
-	"""Remove this card from the game with optional animation"""
 	if not is_inside_tree():
 		print("Card already removed or not in scene")
 		return
-		
-	# Emit signal before removal so other systems can react
+	
+	print("Removing card: ", card_data.get("data", {}).get("name", "Unknown"))
+	
+	# Remove from board scene arrays automatically
+	var board = get_parent()
+	if board and board.has_method("remove_card_from_arrays"):
+		board.remove_card_from_arrays(self)
+	
+	# Emit signal before removal
 	card_removed.emit(self)
 	
 	if animate:
-		# Play removal animation then remove
 		await play_removal_animation(animation_type)
 		queue_free()
 	else:
-		# Remove immediately
 		queue_free()
 
 func play_removal_animation(animation_type: String) -> Tween:
@@ -277,7 +281,7 @@ func damage_animation():
 
 
 # Simpler shake function for Card class
-func shake_card(duration: float = 0.4, strength: float = 8.0):
+func shake_card(duration: float = 0.2, strength: float = 4.0):
 	"""Simple shake animation for scoring emphasis"""
 	var original_pos = position
 	var tween = create_tween()

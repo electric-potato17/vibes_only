@@ -261,6 +261,33 @@ func arrange_section(card_array: Array[Card], play_area: Control):
 		card.rotation = 0
 		card.z_index = i
 
+# Add to BoardScene:
+func remove_card_from_arrays(card: Card):
+	"""Remove card from all managed arrays"""
+	var removed_from_player = false
+	var removed_from_enemy = false
+	
+	var player_index = player_cards.find(card)
+	if player_index >= 0:
+		player_cards.remove_at(player_index)
+		removed_from_player = true
+	
+	var enemy_index = enemy_cards.find(card)
+	if enemy_index >= 0:
+		enemy_cards.remove_at(enemy_index)
+		removed_from_enemy = true
+	
+	var hand_index = hand_cards.find(card)
+	if hand_index >= 0:
+		hand_cards.remove_at(hand_index)
+		arrange_hand()
+	
+	# Rearrange affected sections
+	if removed_from_player:
+		arrange_section(player_cards, player_area)
+	if removed_from_enemy:
+		arrange_section(enemy_cards, enemy_area)
+
 # DRAG AND DROP FUNCTIONS
 func on_card_drag_start(card: Card):
 	dragging_card = card

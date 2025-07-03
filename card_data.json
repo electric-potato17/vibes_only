@@ -9,6 +9,7 @@
 	  "description": "A humble farmer who works the land",
 	  "effects": ["score", "turn_right_green"],
 	  "dialogue": "The soil is rich this season. My crops will feed the village well!",
+	  "duration": 1
 	}
   },
   "fisher": {
@@ -21,6 +22,7 @@
 	  "effects": ["score", "turn_right_green"],
 	  "description": "A brave warrior with sword and shield",
 	  "dialogue": "Chum is my only friend",
+	  "duration": 1
 	}
   },
   "meditator": {
@@ -34,6 +36,7 @@
 	  "description": "Master of arcane arts",
 	  "effects": ["score", "turn_right_green"],
 	  "dialogue": "You are literally being such a gemini right now",
+	  "duration": 1
 	}
   },
   "scientist": {
@@ -46,6 +49,7 @@
 	  "effects": ["score", "turn_right_green"],
 	  "description": "Master of arcane arts",
 	  "dialogue": "I should have been a farmer",
+	  "duration": 1
 	}
   },
   "soldier": {
@@ -58,6 +62,7 @@
 	  "description": "Master of arcane arts",
 	  "dialogue": "*scrolls tiktok insides helmet*",
 	  "effects": ["all_green_plus_one", "score"],
+	  "duration": 1
 	}
   },
   "dog": {
@@ -70,6 +75,7 @@
 	  "description": "Master of arcane arts",
 	  "effects": ["score", "turn_right_green"],
 	  "dialogue": "*scrolls tiktok insides helmet*",
+	  "duration": 1
 	}
   },
   "bananastand": {
@@ -82,6 +88,7 @@
 	  "description": "Master of arcane arts",
 	  "effects": ["score", "buff_left_green"],
 	  "dialogue": "*scrolls tiktok insides helmet*",
+	  "duration": 1
 	}
   },
   "coalplant": {
@@ -94,6 +101,7 @@
 	  "description": "Master of arcane arts",
 	  "effects": ["score", "buff_left_green"],
 	  "dialogue": "*scrolls tiktok insides helmet*",
+	  "duration": 1
 	}
   },
   "coolalien": {
@@ -106,6 +114,7 @@
 	  "effects": ["score", "buff_left_green"],
 	  "description": "Master of arcane arts",
 	  "dialogue": "*scrolls tiktok insides helmet*",
+	  "duration": 1
 	}
   },
   "gatherer": {
@@ -118,6 +127,7 @@
 	  "effects": ["score", "buff_left_green"],
 	  "description": "Master of arcane arts",
 	  "dialogue": "*scrolls tiktok insides helmet*",
+	  "duration": 1
 	}
   },
   "fertilizer": {
@@ -130,6 +140,7 @@
 	  "description": "Master of arcane arts",
 	  "effects": ["score", "turn_right_green"],
 	  "dialogue": "*scrolls tiktok insides helmet*",
+	  "duration": 1
 	}
   },
   "snakecharmer": {
@@ -142,6 +153,7 @@
 	  "description": "Master of arcane arts",
 	  "effects": ["score", "turn_right_green"],
 	  "dialogue": "*scrolls tiktok insides helmet*",
+	  "duration": 1
 	}
   },
   "appletree": {
@@ -154,6 +166,7 @@
 	  "effects": ["score", "turn_right_green"],
 	  "description": "Master of arcane arts",
 	  "dialogue": "*scrolls tiktok insides helmet*",
+	  "duration": 1
 	}
   },
   "armory": {
@@ -166,6 +179,7 @@
 	  "effects": ["score", "turn_right_green"],
 	  "description": "Master of arcane arts",
 	  "dialogue": "*scrolls tiktok insides helmet*",
+	  "duration": 1
 	}
   },
   "fezsnake": {
@@ -178,6 +192,7 @@
 	  "health": 4,
 	  "description": "Master of arcane arts",
 	  "dialogue": "*scrolls tiktok insides helmet*",
+	  "duration": 1
 	}
   },
   "foodplate": {
@@ -190,18 +205,7 @@
 	  "effects": ["score", "turn_right_green"],
 	  "description": "Master of arcane arts",
 	  "dialogue": "*scrolls tiktok insides helmet*",
-	}
-  },
-  "gatherer": {
-	"sprite_path": "res://assets/gatherer.png",
-	"data": {
-	  "name": "Wizard", 
-	  "cost": 5,
-	  "attack": 1,
-	  "health": 4,
-	  "effects": ["score", "turn_right_green"],
-	  "description": "Master of arcane arts",
-	  "dialogue": "*scrolls tiktok insides helmet*",
+	  "duration": 1
 	}
   },
   "mayor": {
@@ -214,6 +218,7 @@
 	  "effects": ["score", "turn_right_green"],
 	  "description": "Master of arcane arts",
 	  "dialogue": "*scrolls tiktok insides helmet*",
+	  "duration": 1
 	}
   },
   "mechanic": {
@@ -226,6 +231,7 @@
 	  "effects": ["score", "turn_right_green"],
 	  "description": "Master of arcane arts",
 	  "dialogue": "*scrolls tiktok insides helmet*",
+	  "duration": 1
 	}
   },
   "officer": {
@@ -238,6 +244,7 @@
 	  "effects": ["score", "turn_right_green"],
 	  "description": "Master of arcane arts",
 	  "dialogue": "*scrolls tiktok insides helmet*",
+	  "duration": 1
 	}
   },
   "pirate": {
@@ -249,6 +256,7 @@
 	  "health": 4,
 	  "description": "Master of arcane arts",
 	  "dialogue": "*scrolls tiktok insides helmet*",
+	  "duration": 1
 	}
   },
   "radioactiveguy": {
@@ -260,6 +268,7 @@
 	  "health": 4,
 	  "description": "Master of arcane arts",
 	  "dialogue": "*scrolls tiktok insides helmet*",
+	  "duration": 1
 	}
   },
   "school": {
@@ -271,6 +280,7 @@
 	  "health": 4,
 	  "description": "Master of arcane arts",
 	  "dialogue": "*scrolls tiktok insides helmet*",
+	  "duration": 1
 	}
   },
   "tractor": {
@@ -282,6 +292,7 @@
 	  "health": 4,
 	  "description": "Master of arcane arts",
 	  "dialogue": "*scrolls tiktok insides helmet*",
+	  "duration": 1
 	}
   },
   "baddie": {
@@ -293,6 +304,7 @@
 	  "health": 4,
 	  "description": "Master of arcane arts",
 	  "dialogue": "*scrolls tiktok insides helmet*",
+	  "duration": 1
 	}
   },
   "civil_engineer": {
@@ -304,6 +316,7 @@
 	  "health": 4,
 	  "description": "Master of arcane arts",
 	  "dialogue": "*scrolls tiktok insides helmet*",
+	  "duration": 1
 	}
   },
   "historian": {
@@ -315,6 +328,7 @@
 	  "health": 4,
 	  "description": "Master of arcane arts",
 	  "dialogue": "*scrolls tiktok insides helmet*",
+	  "duration": 1
 	}
   },
   "agent": {
@@ -326,6 +340,7 @@
 	  "health": 4,
 	  "description": "Master of arcane arts",
 	  "dialogue": "*scrolls tiktok insides helmet*",
+	  "duration": 1
 	}
   },
   "child": {
@@ -337,6 +352,7 @@
 	  "health": 4,
 	  "description": "Master of arcane arts",
 	  "dialogue": "*scrolls tiktok insides helmet*",
+	  "duration": 1
 	}
   },
   "explorer": {
@@ -348,6 +364,7 @@
 	  "health": 4,
 	  "description": "Master of arcane arts",
 	  "dialogue": "*scrolls tiktok insides helmet*",
+	  "duration": 1
 	}
   },
   "rocket_scientist": {
@@ -359,6 +376,7 @@
 	  "health": 4,
 	  "description": "Master of arcane arts",
 	  "dialogue": "*scrolls tiktok insides helmet*",
+	  "duration": 1
 	}
   },
   "genetic_scientist": {
@@ -370,6 +388,7 @@
 	  "health": 4,
 	  "description": "Master of arcane arts",
 	  "dialogue": "*scrolls tiktok insides helmet*",
+	  "duration": 1
 	}
   },
   "cowboy": {
@@ -381,6 +400,7 @@
 	  "health": 4,
 	  "description": "Master of arcane arts",
 	  "dialogue": "*scrolls tiktok insides helmet*",
+	  "duration": 1
 	}
   },
   "teacher": {
@@ -392,6 +412,7 @@
 	  "health": 4,
 	  "description": "Master of arcane arts",
 	  "dialogue": "*scrolls tiktok insides helmet*",
+	  "duration": 1
 	}
   },
   "chad": {
@@ -403,6 +424,7 @@
 	  "health": 4,
 	  "description": "Master of arcane arts",
 	  "dialogue": "*scrolls tiktok insides helmet*",
+	  "duration": 1
 	}
   },
   "glassplant": {
@@ -414,6 +436,7 @@
 	  "health": 4,
 	  "description": "Master of arcane arts",
 	  "dialogue": "*scrolls tiktok insides helmet*",
+	  "duration": 1
 	}
   },
   "sfchorus": {
@@ -425,6 +448,7 @@
 	  "health": 4,
 	  "description": "Master of arcane arts",
 	  "dialogue": "*scrolls tiktok insides helmet*",
+	  "duration": 1
 	}
   }
 }

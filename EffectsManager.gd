@@ -20,14 +20,43 @@ func setup_effect_functions():
 	effect_functions["score"] = Callable(self, "score")
 	effect_functions["buff_left_green"] = Callable(self, "effect_buff_left_green")
 	# Add more effects here as needed
-
-func queue_card_effects(all_player_cards: Array[Card]):
-	queued_effects.clear()
-	
+func expire_cards(cards: Array[Card]):
+	# Loop backwards to avoid index issues when removing items
+	for i in range(cards.size() - 1, -1, -1):
+		var card = cards[i]
+		if not is_instance_valid(card):
+			cards.remove_at(i)  # Remove invalid cards
+			continue
+			
+		card.card_data["duration"] = card.card_data.get("duration", 0) - 1
+		if card.card_data.get("duration", 0) <= 0:
+			print("remove card ", card.card_data.get("name"))
+			
+			# Remove from the managed array FIRST
+			cards.remove_at(i)
+			
+			# Also remove from board scene arrays if needed
+			var player_index = board_scene.player_cards.find(card)
+			if player_index >= 0:
+				board_scene.player_cards.remove_at(player_index)
+			
+			var enemy_index = board_scene.enemy_cards.find(card)
+			if enemy_index >= 0:
+				board_scene.enemy_cards.remove_at(enemy_index)
+			
+			# Finally remove from scene
+			card.remove_card()
+			
+			# Rearrange the sections after removal
+			board_scene.arrange_section(board_scene.player_cards, board_scene.player_area)
+			board_scene.arrange_section(board_scene.enemy_cards, board_scene.enemy_area)
+			
+func queue_card_effects(all_player_cards: Array[Card]):	
 	print("Queueing effects for ", all_player_cards.size(), " cards:")
 	
 	for card in all_player_cards:
-		animate_card(card, "", "scoring")
+		#animate_card(card, "", "scoring")
+		animate_card(card, "shake_card")
 		await card.get_tree().create_timer(0.8).timeout
 		var effects_list = card.card_data.get("data", {}).get("effects", [])
 		var card_name = card.card_data.get("data", {}).get("name", "Unknown")
@@ -56,16 +85,14 @@ func execute_queued_effects():
 		
 		# Execute the effect
 		effect.call()
+	queued_effects.clear()
+
 
 func update_board_state():
 	# Create a comprehensive board state that effects can access
 	board_state = {
-		"player_left_cards": board_scene.player_left_cards,
-		"player_right_cards": board_scene.player_right_cards,
-		"enemy_left_cards": board_scene.enemy_left_cards,
-		"enemy_right_cards": board_scene.enemy_right_cards,
-		"all_player_cards": board_scene.player_left_cards + board_scene.player_right_cards,
-		"all_enemy_cards": board_scene.enemy_left_cards + board_scene.enemy_right_cards,
+		"player_cards": board_scene.player_cards,
+		"enemy_cards": board_scene.enemy_left_cards,
 		"current_attack_total": board_scene.current_attack_total,
 		"board_scene": board_scene
 	}

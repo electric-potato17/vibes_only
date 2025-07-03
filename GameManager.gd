@@ -21,13 +21,23 @@ func execute_turn():
 	for card in board_scene.enemy_cards:
 		card.set_locked_section("enemy")
 	
-	effects_manager.queue_card_effects(board_scene.player_cards)
-	effects_manager.execute_queued_effects()
+	print("GO INTO Q WITH ",board_scene.player_cards )
+	await effects_manager.queue_card_effects(board_scene.player_cards)
+	await effects_manager.execute_queued_effects()
 	
 	print("=== TURN COMPLETE ===")
+	print("GO INTO Q WITH ",board_scene.enemy_cards )
+
+	await effects_manager.queue_card_effects(board_scene.enemy_cards)
+	await effects_manager.execute_queued_effects()
 	
-	effects_manager.queue_card_effects(board_scene.enemy_cards)
-	effects_manager.execute_queued_effects()
+	print("GO INTO EXP WITH ",board_scene.enemy_cards )
+
+	effects_manager.expire_cards(board_scene.enemy_cards)
+	print("GO INTO EXP WITH ",board_scene.player_cards )
+
+	effects_manager.expire_cards(board_scene.player_cards)
+
 	
 	print("=== TURN COMPLETE ===")
 	if board_scene.current_attack_total > 20:
