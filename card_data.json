@@ -7,6 +7,7 @@
 	  "attack": 2,
 	  "health": 3,
 	  "description": "A humble farmer who works the land",
+	  "effects": ["score", "turn_right_green"],
 	  "dialogue": "The soil is rich this season. My crops will feed the village well!",
 	}
   },
@@ -17,6 +18,7 @@
 	  "cost": 2,
 	  "attack": 3,
 	  "health": 2,
+	  "effects": ["score", "turn_right_green"],
 	  "description": "A brave warrior with sword and shield",
 	  "dialogue": "Chum is my only friend",
 	}
@@ -30,6 +32,7 @@
 	  "health": 4,
 	  "color": "green",
 	  "description": "Master of arcane arts",
+	  "effects": ["score", "turn_right_green"],
 	  "dialogue": "You are literally being such a gemini right now",
 	}
   },
@@ -40,6 +43,7 @@
 	  "cost": 5,
 	  "attack": 1,
 	  "health": 4,
+	  "effects": ["score", "turn_right_green"],
 	  "description": "Master of arcane arts",
 	  "dialogue": "I should have been a farmer",
 	}
@@ -64,6 +68,7 @@
 	  "attack": 1,
 	  "health": 4,
 	  "description": "Master of arcane arts",
+	  "effects": ["score", "turn_right_green"],
 	  "dialogue": "*scrolls tiktok insides helmet*",
 	}
   },
@@ -75,6 +80,7 @@
 	  "attack": 1,
 	  "health": 4,
 	  "description": "Master of arcane arts",
+	  "effects": ["score", "buff_left_green"],
 	  "dialogue": "*scrolls tiktok insides helmet*",
 	}
   },
@@ -86,6 +92,7 @@
 	  "attack": 1,
 	  "health": 4,
 	  "description": "Master of arcane arts",
+	  "effects": ["score", "buff_left_green"],
 	  "dialogue": "*scrolls tiktok insides helmet*",
 	}
   },
@@ -96,6 +103,7 @@
 	  "cost": 5,
 	  "attack": 1,
 	  "health": 4,
+	  "effects": ["score", "buff_left_green"],
 	  "description": "Master of arcane arts",
 	  "dialogue": "*scrolls tiktok insides helmet*",
 	}
@@ -107,6 +115,7 @@
 	  "cost": 5,
 	  "attack": 1,
 	  "health": 4,
+	  "effects": ["score", "buff_left_green"],
 	  "description": "Master of arcane arts",
 	  "dialogue": "*scrolls tiktok insides helmet*",
 	}
@@ -119,6 +128,7 @@
 	  "attack": 1,
 	  "health": 4,
 	  "description": "Master of arcane arts",
+	  "effects": ["score", "turn_right_green"],
 	  "dialogue": "*scrolls tiktok insides helmet*",
 	}
   },
@@ -130,6 +140,7 @@
 	  "attack": 1,
 	  "health": 4,
 	  "description": "Master of arcane arts",
+	  "effects": ["score", "turn_right_green"],
 	  "dialogue": "*scrolls tiktok insides helmet*",
 	}
   },
@@ -140,6 +151,7 @@
 	  "cost": 5,
 	  "attack": 1,
 	  "health": 4,
+	  "effects": ["score", "turn_right_green"],
 	  "description": "Master of arcane arts",
 	  "dialogue": "*scrolls tiktok insides helmet*",
 	}
@@ -151,6 +163,7 @@
 	  "cost": 5,
 	  "attack": 1,
 	  "health": 4,
+	  "effects": ["score", "turn_right_green"],
 	  "description": "Master of arcane arts",
 	  "dialogue": "*scrolls tiktok insides helmet*",
 	}
@@ -161,6 +174,7 @@
 	  "name": "Wizard", 
 	  "cost": 5,
 	  "attack": 1,
+	  "effects": ["score", "turn_right_green"],
 	  "health": 4,
 	  "description": "Master of arcane arts",
 	  "dialogue": "*scrolls tiktok insides helmet*",
@@ -173,6 +187,7 @@
 	  "cost": 5,
 	  "attack": 1,
 	  "health": 4,
+	  "effects": ["score", "turn_right_green"],
 	  "description": "Master of arcane arts",
 	  "dialogue": "*scrolls tiktok insides helmet*",
 	}
@@ -184,6 +199,7 @@
 	  "cost": 5,
 	  "attack": 1,
 	  "health": 4,
+	  "effects": ["score", "turn_right_green"],
 	  "description": "Master of arcane arts",
 	  "dialogue": "*scrolls tiktok insides helmet*",
 	}
@@ -195,6 +211,7 @@
 	  "cost": 5,
 	  "attack": 1,
 	  "health": 4,
+	  "effects": ["score", "turn_right_green"],
 	  "description": "Master of arcane arts",
 	  "dialogue": "*scrolls tiktok insides helmet*",
 	}
@@ -206,6 +223,7 @@
 	  "cost": 5,
 	  "attack": 1,
 	  "health": 4,
+	  "effects": ["score", "turn_right_green"],
 	  "description": "Master of arcane arts",
 	  "dialogue": "*scrolls tiktok insides helmet*",
 	}
@@ -217,6 +235,7 @@
 	  "cost": 5,
 	  "attack": 1,
 	  "health": 4,
+	  "effects": ["score", "turn_right_green"],
 	  "description": "Master of arcane arts",
 	  "dialogue": "*scrolls tiktok insides helmet*",
 	}
@@ -377,6 +396,28 @@
   },
   "chad": {
 	"sprite_path": "res://assets/chad.png",
+	"data": {
+	  "name": "Wizard", 
+	  "cost": 5,
+	  "attack": 1,
+	  "health": 4,
+	  "description": "Master of arcane arts",
+	  "dialogue": "*scrolls tiktok insides helmet*",
+	}
+  },
+  "glassplant": {
+	"sprite_path": "res://assets/glassplant.png",
+	"data": {
+	  "name": "Wizard", 
+	  "cost": 5,
+	  "attack": 1,
+	  "health": 4,
+	  "description": "Master of arcane arts",
+	  "dialogue": "*scrolls tiktok insides helmet*",
+	}
+  },
+  "sfchorus": {
+	"sprite_path": "res://assets/sfchorus.png",
 	"data": {
 	  "name": "Wizard", 
 	  "cost": 5,
