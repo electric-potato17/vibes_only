@@ -39,28 +39,31 @@ func take_turn():
 	print("=== OPPONENT TURN COMPLETE ===")
 
 func play_random_card():
-	"""Play a random card from hand to a random enemy section"""
+	"""Play a random card from hand to enemy section"""
 	if hand_cards.size() == 0:
 		print("Opponent has no cards to play!")
 		return
 	
-	# Pick random card from hand
+	# Check if opponent can play another card
+	if not board_scene.can_opponent_play_card():
+		print("Opponent is out of plays this turn!")
+		return
+	
+	# Check if section is full
+	if board_scene.enemy_cards.size() >= board_scene.section_max_cards:
+		print("Opponent section is full!")
+		return
+	
+	# Use opponent's play
+	if not board_scene.use_opponent_play():
+		return
+	
+	# Pick random card and play it
 	var random_index = randi() % hand_cards.size()
 	var card_key = hand_cards[random_index]
 	hand_cards.remove_at(random_index)
 	
-	# Choose random section (left or right)
-	var play_left = randi() % 2 == 0
-	
-	if play_left and board_scene.enemy_cards.size() < board_scene.section_max_cards:
-		play_card_to_section(card_key, "enemy")
-	else:
-		# Both sections full, try the other one
-		if board_scene.enemy_cards.size() < board_scene.section_max_cards:
-			play_card_to_section(card_key, "enemy")
-		else:
-			print("Opponent sections are full! Card returned to hand.")
-			hand_cards.append(card_key)
+	play_card_to_section(card_key, "enemy")
 
 func play_card_to_section(card_key: String, section: String):
 	var card = Card.new(card_key)

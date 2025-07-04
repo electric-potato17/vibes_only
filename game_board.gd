@@ -39,6 +39,12 @@ var is_turn_processing: bool = false
 var original_play_button_color: Color
 var original_hand_modulate: Color
 
+var max_cards_per_turn: int = 3
+var player_cards_played_this_turn: int = 0
+var opponent_cards_played_this_turn: int = 0
+
+# UI element to show remaining plays
+var player_plays_label: Label
 
 func _ready():
 	# Initialize deck FIRST
@@ -172,6 +178,16 @@ func setup_ui():
 	deck_info_label.add_theme_font_size_override("font_size", 18)
 	deck_info_label.add_theme_color_override("font_color", Color.LIGHT_GRAY)
 	add_child(deck_info_label)
+	
+	player_plays_label = Label.new()
+	player_plays_label.text = "Plays: 3/3"
+	player_plays_label.position = Vector2(screen_size.x / 2 - 50, screen_size.y - 50)
+	player_plays_label.add_theme_font_size_override("font_size", 20)
+	player_plays_label.add_theme_color_override("font_color", Color.WHITE)
+	add_child(player_plays_label)
+	
+	# Update initially
+	update_plays_display()
 	
 	# Update deck info initially
 	update_deck_info()
@@ -408,8 +424,16 @@ func on_card_drag_end(card: Card):
 		# Normal unlocked card behavior
 		var player_rect = Rect2(player_area.global_position, player_area.size)
 		
-		if player_rect.has_point(mouse_pos) and player_cards.size() < section_max_cards:
-			add_card_to_section(card, player_cards, player_area)
+		if player_rect.has_point(mouse_pos) and player_cards.size() < section_max_cards and can_player_play_card():
+			if use_player_play():  # This increments the counter:
+				add_card_to_section(card, player_cards, player_area)
+			else:
+				# Return to hand if we couldn't use a play
+				hand_cards.append(card)
+				arrange_hand()
+				player_plays_label.modulate = Color.RED
+				var tween = create_tween()
+				tween.tween_property(player_plays_label, "modulate", Color.WHITE, 0.5)
 		else:
 			hand_cards.append(card)
 			arrange_hand()
@@ -472,3 +496,60 @@ func destroy_cards_in_array(card_array: Array[Card], animate: bool = true):
 	
 	# Clear the array
 	card_array.clear()
+	
+	# Add these functions to your BoardScene
+
+func can_player_play_card() -> bool:
+	"""Check if player can play another card this turn"""
+	return player_cards_played_this_turn < max_cards_per_turn
+
+func can_opponent_play_card() -> bool:
+	"""Check if opponent can play another card this turn"""
+	return opponent_cards_played_this_turn < max_cards_per_turn
+
+func use_player_play():
+	"""Use one of the player's plays for this turn"""
+	if can_player_play_card():
+		player_cards_played_this_turn += 1
+		update_plays_display()
+		print("Player used play: ", player_cards_played_this_turn, "/", max_cards_per_turn)
+		return true
+	else:
+		print("Player is out of plays this turn!")
+		return false
+
+func use_opponent_play():
+	"""Use one of the opponent's plays for this turn"""
+	if can_opponent_play_card():
+		opponent_cards_played_this_turn += 1
+		print("Opponent used play: ", opponent_cards_played_this_turn, "/", max_cards_per_turn)
+		return true
+	else:
+		print("Opponent is out of plays this turn!")
+		return false
+
+func update_plays_display():
+	"""Update the UI to show remaining plays"""
+	var remaining = max_cards_per_turn - player_cards_played_this_turn
+	player_plays_label.text = "Plays: " + str(remaining) + "/" + str(max_cards_per_turn)
+	
+	# Change color based on remaining plays
+	if remaining <= 0:
+		player_plays_label.add_theme_color_override("font_color", Color.RED)
+	elif remaining == 1:
+		player_plays_label.add_theme_color_override("font_color", Color.YELLOW)
+	else:
+		player_plays_label.add_theme_color_override("font_color", Color.WHITE)
+
+func reset_turn_plays():
+	"""Reset play counters for new turn"""
+	player_cards_played_this_turn = 0
+	opponent_cards_played_this_turn = 0
+	update_plays_display()
+	print("Play counters reset for new turn")
+
+func increase_max_plays(amount: int = 1):
+	"""Increase the maximum plays per turn (for upgrades/progression)"""
+	max_cards_per_turn += amount
+	update_plays_display()
+	print("Max plays per turn increased to: ", max_cards_per_turn)

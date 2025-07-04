@@ -38,7 +38,8 @@ func execute_turn():
 
 	effects_manager.expire_cards(board_scene.player_cards)
 
-	
+	board_scene.reset_turn_plays()
+
 	print("=== TURN COMPLETE ===")
 	if board_scene.current_attack_total > 20:
 		trigger_game_over()
