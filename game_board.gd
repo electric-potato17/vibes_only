@@ -35,6 +35,10 @@ var max_hand_size: int = 10
 var opponent: Opponent
 var opponent_info_label: Label
 
+var is_turn_processing: bool = false
+var original_play_button_color: Color
+var original_hand_modulate: Color
+
 
 func _ready():
 	# Initialize deck FIRST
@@ -45,7 +49,7 @@ func _ready():
 		"gatherer","gatherer", "gatherer", 
 		"glassplant", "glassplant", "glassplant"
 	]
-	deck = Deck.new(farmer_deck)
+	deck = Deck.new()
 	
 	# Initialize opponent
 	opponent = Opponent.new(self)
@@ -63,6 +67,10 @@ func _ready():
 	
 	# Create starting hand FROM DECK
 	create_starting_hand()
+	
+	# Store original colors
+	original_play_button_color = play_button.modulate
+	original_hand_modulate = modulate  # Or Color.WHITE if you prefer
 
 func reset():
 	deck = Deck.new()
@@ -175,11 +183,60 @@ func update_opponent_info():
 	#.text = "Opponent: " + str(info.hand_size) + " cards, Deck: " + str(info.deck_remaining)
 
 
+
+func disable_player_input():
+	"""Disable all player interactions during turn processing"""
+	is_turn_processing = true
+	
+	# Gray out and disable play button
+	play_button.disabled = true
+	play_button.modulate = Color.GRAY
+	
+	# Gray out hand cards
+	for card in hand_cards:
+		card.modulate = Color.GRAY
+		card.mouse_filter = Control.MOUSE_FILTER_IGNORE  # Prevent clicking
+	
+	# Gray out draw button if you have one
+	if draw_button:
+		draw_button.disabled = true
+		draw_button.modulate = Color.GRAY
+	
+	print("Player input disabled")
+
+func enable_player_input():
+	"""Re-enable player interactions after turn processing"""
+	is_turn_processing = false
+	
+	# Restore play button
+	play_button.disabled = false
+	play_button.modulate = original_play_button_color
+	
+	# Restore hand cards
+	for card in hand_cards:
+		card.modulate = Color.WHITE
+		card.mouse_filter = Control.MOUSE_FILTER_PASS  # Allow clicking again
+	
+	# Restore draw button
+	if draw_button:
+		draw_button.disabled = false
+		draw_button.modulate = Color.WHITE
+	
+	print("Player input enabled")
+
 func _on_play_button_pressed():
+	if is_turn_processing:
+		print("Turn already processing!")
+		return
+	
 	print("PLAY button pressed!")
-	game_manager.execute_turn()
-	opponent.take_turn()
+	disable_player_input()
+
+	print("PLAY button pressed!")
+	await game_manager.execute_turn()
+	await opponent.take_turn()
 	update_opponent_info()
+	enable_player_input()
 
 func setup_play_areas():
 	var screen_size = get_viewport().get_visible_rect().size
@@ -300,6 +357,10 @@ func remove_card_from_arrays(card: Card):
 
 # DRAG AND DROP FUNCTIONS
 func on_card_drag_start(card: Card):
+	var board = get_parent()
+	if board and board.has_method("is_turn_processing") and board.is_turn_processing:
+		print("Cannot drag during turn processing")
+		return
 	dragging_card = card
 	remove_card_from_current_location(card)
 
