@@ -387,10 +387,13 @@ func remove_card_from_current_location(card: Card):
 		arrange_hand()
 		return
 	
-	index = player_area.find(card)
+	index = player_cards.find(card)
 	if index >= 0:
-		player_area.remove_at(index)
+		player_cards.remove_at(index)
 		arrange_section(player_cards, player_area)
+		player_cards_played_this_turn -=1
+		print("cptt", player_cards_played_this_turn)
+
 		return
 		
 func on_card_drag_end(card: Card):
@@ -531,6 +534,7 @@ func use_opponent_play():
 func update_plays_display():
 	"""Update the UI to show remaining plays"""
 	var remaining = max_cards_per_turn - player_cards_played_this_turn
+
 	player_plays_label.text = "Plays: " + str(remaining) + "/" + str(max_cards_per_turn)
 	
 	# Change color based on remaining plays
@@ -544,6 +548,7 @@ func update_plays_display():
 func reset_turn_plays():
 	"""Reset play counters for new turn"""
 	player_cards_played_this_turn = 0
+
 	opponent_cards_played_this_turn = 0
 	update_plays_display()
 	print("Play counters reset for new turn")
