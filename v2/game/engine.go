@@ -5,8 +5,10 @@
 package game
 
 import (
+	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 )
 
 // ── Entry Points ──────────────────────────────────────────────────────────────
@@ -28,20 +30,18 @@ func Replay(initial *GameState, actions []Action) (*GameState, []Event) {
 }
 
 // ReplayFrom replays actions starting from a given sequence number.
-// This is used by the UI to "catch up" on animations since last poll.
+// Used by the UI to "catch up" on animations since last poll.
+// Actions before fromSeq are applied silently (no events returned).
 func ReplayFrom(initial *GameState, actions []Action, fromSeq int) (*GameState, []Event) {
 	state := initial
 	var allEvents []Event
 
 	for i, a := range actions {
-		if i < fromSeq {
-			// Apply state changes silently (no events returned)
-			state, _ = ApplyAction(state, a)
-			continue
-		}
 		var events []Event
 		state, events = ApplyAction(state, a)
-		allEvents = append(allEvents, events...)
+		if i >= fromSeq {
+			allEvents = append(allEvents, events...)
+		}
 	}
 
 	return state, allEvents
@@ -49,9 +49,20 @@ func ReplayFrom(initial *GameState, actions []Action, fromSeq int) (*GameState, 
 
 // ApplyAction applies a single action to the game state.
 // Returns the new state and any animation events produced.
+// Silently rejects actions that are invalid (returns unchanged state, no events).
 func ApplyAction(state *GameState, action Action) (*GameState, []Event) {
 	// Clone state so the caller's copy is not mutated.
 	state = state.Clone()
+
+	// Validate player index
+	if action.Player < 0 || action.Player > 1 {
+		return state, nil
+	}
+
+	// Reject actions after game over
+	if state.Phase == PhaseGameOver {
+		return state, nil
+	}
 
 	switch action.Type {
 	case ActionPlayCard:
@@ -80,26 +91,69 @@ type Action struct {
 	Payload map[string]interface{} `json:"payload"`
 }
 
+// ── Validation errors ─────────────────────────────────────────────────────────
+
+var (
+	ErrInvalidHandIndex = errors.New("invalid hand index")
+	ErrNoPlaysLeft      = errors.New("no plays left this turn")
+	ErrBoardFull        = errors.New("board is full")
+	ErrNotYourTurn      = errors.New("not your turn")
+	ErrGameOver         = errors.New("game is over")
+)
+
+// ValidateAction checks whether an action is legal against the current state.
+// Returns nil if legal, or an error describing why it is not.
+func ValidateAction(state *GameState, action Action) error {
+	if state.Phase == PhaseGameOver {
+		return ErrGameOver
+	}
+
+	if action.Player < 0 || action.Player > 1 {
+		return fmt.Errorf("invalid player index: %d", action.Player)
+	}
+
+	switch action.Type {
+	case ActionPlayCard:
+		return validatePlayCard(state, action)
+	case ActionEndTurn:
+		if action.Player != state.CurrentTurn {
+			return ErrNotYourTurn
+		}
+		return nil
+	default:
+		return fmt.Errorf("unknown action type: %s", action.Type)
+	}
+}
+
+func validatePlayCard(s *GameState, a Action) error {
+	side := &s.Player[a.Player]
+
+	cardIndex, ok := intFromPayload(a.Payload, "hand_index")
+	if !ok {
+		return fmt.Errorf("hand_index is required")
+	}
+	if cardIndex < 0 || cardIndex >= len(side.Hand) {
+		return ErrInvalidHandIndex
+	}
+	if side.PlaysUsed >= side.MaxPlays {
+		return ErrNoPlaysLeft
+	}
+	if len(side.Board) >= maxBoardSize {
+		return ErrBoardFull
+	}
+
+	return nil
+}
+
 // ── Action Implementations ────────────────────────────────────────────────────
 
 func applyPlayCard(s *GameState, a Action) (*GameState, []Event) {
-	cardIndex, ok := intFromPayload(a.Payload, "hand_index")
-	if !ok {
+	if err := validatePlayCard(s, a); err != nil {
 		return s, nil
 	}
 
+	cardIndex, _ := intFromPayload(a.Payload, "hand_index")
 	side := &s.Player[a.Player]
-
-	// Validate
-	if cardIndex < 0 || cardIndex >= len(side.Hand) {
-		return s, nil
-	}
-	if side.PlaysUsed >= side.MaxPlays {
-		return s, nil
-	}
-	if len(side.Board) >= maxBoardSize {
-		return s, nil
-	}
 
 	// Move card from hand to board
 	card := side.Hand[cardIndex]
@@ -119,9 +173,8 @@ func applyEndTurn(s *GameState, a Action) (*GameState, []Event) {
 	for p := 0; p < 2; p++ {
 		side := &s.Player[p]
 		for i := range side.Board {
-			card := side.Board[i]
 			ref := CardRef{Player: p, Index: i}
-			for _, effectName := range card.CardEffects() {
+			for _, effectName := range side.Board[i].CardEffects() {
 				evts := ResolveEffect(effectName, s, ref)
 				events = append(events, evts...)
 			}
@@ -129,11 +182,23 @@ func applyEndTurn(s *GameState, a Action) (*GameState, []Event) {
 	}
 
 	// 2. Check win condition
-	if s.Player[0].AttackTotal >= winThreshold || s.Player[1].AttackTotal >= winThreshold {
+	// Both players at threshold: higher attack wins. Tie goes to player 1.
+	// (Player 0 has first-move advantage, so tie-breaking favors player 1.)
+	p0win := s.Player[0].AttackTotal >= winThreshold
+	p1win := s.Player[1].AttackTotal >= winThreshold
+
+	if p0win || p1win {
 		s.Phase = PhaseGameOver
-		if s.Player[0].AttackTotal >= winThreshold {
+		switch {
+		case p0win && p1win:
+			if s.Player[0].AttackTotal > s.Player[1].AttackTotal {
+				s.Winner = 0
+			} else {
+				s.Winner = 1
+			}
+		case p0win:
 			s.Winner = 0
-		} else {
+		default:
 			s.Winner = 1
 		}
 		events = append(events, Event{
@@ -162,9 +227,8 @@ func applyEndTurn(s *GameState, a Action) (*GameState, []Event) {
 	}
 
 	// 4. Draw cards
-	drawPerTurn := 2
 	for p := 0; p < 2; p++ {
-		drawn := s.DrawCards(p, drawPerTurn)
+		drawn := s.DrawCards(p, drawPerTurnCt)
 		for _, card := range s.Player[p].Hand[len(s.Player[p].Hand)-drawn:] {
 			events = append(events, Event{
 				Type: EvtCardDrawn, CardID: card.ID, Player: p,
@@ -173,11 +237,12 @@ func applyEndTurn(s *GameState, a Action) (*GameState, []Event) {
 		}
 	}
 
-	// 5. Reset plays for next turn
+	// 5. Reset plays and flip turn
 	s.ResetPlays()
 	s.Turn++
+	s.FlipTurn()
 
-	events = append(events, Event{Type: EvtTurnEnd, Detail: itoa(s.Turn)})
+	events = append(events, Event{Type: EvtTurnEnd, Detail: strconv.Itoa(s.Turn)})
 
 	return s, events
 }

@@ -6,7 +6,7 @@ package game
 type Event struct {
 	Type   string `json:"type"`
 	CardID string `json:"card_id"`
-	Player int    `json:"player"`         // which player's side (0 or 1)
+	Player int    `json:"player"` // which player's side (0 or 1)
 	Detail string `json:"detail,omitempty"`
 }
 
@@ -15,10 +15,8 @@ const (
 	EvtCardPlayed   = "card_played"
 	EvtCardScored   = "card_scored"
 	EvtCardShake    = "card_shake"
-	EvtCardGlow     = "card_glow"
 	EvtCardExpired  = "card_expired"
 	EvtCardDrawn    = "card_drawn"
-	EvtTurnStart    = "turn_start"
 	EvtTurnEnd      = "turn_end"
 	EvtGameOver     = "game_over"
 	EvtAttackUpdate = "attack_update"

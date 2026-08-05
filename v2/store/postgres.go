@@ -36,8 +36,9 @@ func NewPostgresStore(ctx context.Context, connStr string) (*PostgresStore, erro
 }
 
 // Close shuts down the connection pool.
-func (s *PostgresStore) Close() {
+func (s *PostgresStore) Close() error {
 	s.pool.Close()
+	return nil
 }
 
 // ── Players ──────────────────────────────────────────────────────────────────
@@ -160,9 +161,16 @@ func (s *PostgresStore) GetGame(ctx context.Context, gameID string) (*GameMeta, 
 }
 
 func (s *PostgresStore) SetStatus(ctx context.Context, gameID, status string) error {
-	_, err := s.pool.Exec(ctx,
-		`UPDATE games SET status = $1 WHERE id = $2`, status, gameID,
-	)
+	var err error
+	if status == "finished" {
+		_, err = s.pool.Exec(ctx,
+			`UPDATE games SET status = $1, finished_at = now() WHERE id = $2`, status, gameID,
+		)
+	} else {
+		_, err = s.pool.Exec(ctx,
+			`UPDATE games SET status = $1 WHERE id = $2`, status, gameID,
+		)
+	}
 	return err
 }
 

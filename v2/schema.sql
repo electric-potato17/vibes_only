@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS decks (
 CREATE TABLE IF NOT EXISTS games (
     id           TEXT PRIMARY KEY,
     player_ids   TEXT[] NOT NULL DEFAULT '{}',
-    status       TEXT NOT NULL DEFAULT 'waiting',  -- waiting | active | finished
+    status       TEXT NOT NULL DEFAULT 'active',  -- waiting | active | finished
     created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
     finished_at  TIMESTAMPTZ
 );
@@ -35,14 +35,12 @@ CREATE TABLE IF NOT EXISTS games (
 -- ── Action Log ───────────────────────────────────────────────────────────────
 -- The single source of truth. Every game action is an immutable row.
 -- Replay from seq=0 to derive current state.
+-- The PK on (game_id, seq) also serves as the replay index.
 
 CREATE TABLE IF NOT EXISTS game_log (
     game_id   TEXT NOT NULL REFERENCES games(id) ON DELETE CASCADE,
     seq       INT  NOT NULL,
     player    INT  NOT NULL,           -- 0 or 1 (which player acted)
-    action    JSONB NOT NULL,          -- { "type": "play_card", "card_index": 2, ... }
+    action    JSONB NOT NULL,          -- { "type": "play_card", "payload": { "hand_index": 2 } }
     PRIMARY KEY (game_id, seq)
 );
-
--- Index for replay queries
-CREATE INDEX IF NOT EXISTS game_log_replay ON game_log(game_id, seq);

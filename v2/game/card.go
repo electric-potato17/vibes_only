@@ -62,10 +62,16 @@ type CardRef struct {
 }
 
 // registry holds all loaded card templates.
+// Loaded once at startup. Never modified after that.
 var registry = make(map[string]*CardTemplate)
+var registryLoaded bool
 
 // LoadCards loads card templates from a JSON file.
+// Panics if called more than once — cards are immutable after loading.
 func LoadCards(path string) error {
+	if registryLoaded {
+		panic("LoadCards called twice — cards are immutable after loading")
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return fmt.Errorf("read card data: %w", err)
@@ -95,6 +101,7 @@ func LoadCards(path string) error {
 		}
 	}
 
+	registryLoaded = true
 	return nil
 }
 

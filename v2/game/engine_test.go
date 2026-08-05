@@ -240,6 +240,114 @@ func TestWinCondition(t *testing.T) {
 	}
 }
 
+// ── Validation ────────────────────────────────────────────────────────────────
+
+func TestValidateAction_InvalidPlayer(t *testing.T) {
+	state := NewGame()
+	err := ValidateAction(state, Action{Player: 2, Type: ActionPlayCard})
+	if err == nil {
+		t.Error("expected error for player 2")
+	}
+	err = ValidateAction(state, Action{Player: -1, Type: ActionPlayCard})
+	if err == nil {
+		t.Error("expected error for player -1")
+	}
+}
+
+func TestValidateAction_GameOver(t *testing.T) {
+	state := NewGame()
+	state.Phase = PhaseGameOver
+	err := ValidateAction(state, Action{Player: 0, Type: ActionPlayCard})
+	if err != ErrGameOver {
+		t.Errorf("expected ErrGameOver, got %v", err)
+	}
+}
+
+func TestValidateAction_NotYourTurn(t *testing.T) {
+	state := NewGame() // CurrentTurn = 0
+	err := ValidateAction(state, Action{Player: 1, Type: ActionEndTurn})
+	if err != ErrNotYourTurn {
+		t.Errorf("expected ErrNotYourTurn, got %v", err)
+	}
+	// Player 0 can end turn
+	err = ValidateAction(state, Action{Player: 0, Type: ActionEndTurn})
+	if err != nil {
+		t.Errorf("expected no error, got %v", err)
+	}
+}
+
+func TestValidateAction_HandIndexBounds(t *testing.T) {
+	state := NewGame()
+	err := ValidateAction(state, Action{Player: 0, Type: ActionPlayCard,
+		Payload: map[string]interface{}{"hand_index": float64(-1)}})
+	if err == nil {
+		t.Error("expected error for negative hand index")
+	}
+	err = ValidateAction(state, Action{Player: 0, Type: ActionPlayCard,
+		Payload: map[string]interface{}{"hand_index": float64(999)}})
+	if err == nil {
+		t.Error("expected error for out-of-bounds hand index")
+	}
+}
+
+func TestValidateAction_NoPlaysLeft(t *testing.T) {
+	state := NewGame()
+	state.Player[0].PlaysUsed = state.Player[0].MaxPlays
+	err := ValidateAction(state, Action{Player: 0, Type: ActionPlayCard,
+		Payload: map[string]interface{}{"hand_index": float64(0)}})
+	if err != ErrNoPlaysLeft {
+		t.Errorf("expected ErrNoPlaysLeft, got %v", err)
+	}
+}
+
+func TestValidateAction_BoardFull(t *testing.T) {
+	state := NewGame()
+	// Fill the board
+	for i := 0; i < maxBoardSize; i++ {
+		state.Player[0].Board = append(state.Player[0].Board, CardInstance{Key: "farmer"})
+	}
+	err := ValidateAction(state, Action{Player: 0, Type: ActionPlayCard,
+		Payload: map[string]interface{}{"hand_index": float64(0)}})
+	if err != ErrBoardFull {
+		t.Errorf("expected ErrBoardFull, got %v", err)
+	}
+}
+
+func TestApplyAction_AfterGameOver(t *testing.T) {
+	state := NewGame()
+	state.Phase = PhaseGameOver
+	state, _ = ApplyAction(state, Action{Player: 0, Type: ActionPlayCard,
+		Payload: map[string]interface{}{"hand_index": float64(0)}})
+	// State should be unchanged
+	if state.Phase != PhaseGameOver {
+		t.Error("state should still be game_over")
+	}
+}
+
+func TestReplay_DeterministicIDs(t *testing.T) {
+	// Two replays of the same actions should produce identical card IDs
+	initial1 := NewGame()
+	initial2 := NewGame()
+
+	actions := []Action{
+		{Seq: 0, Player: 0, Type: ActionPlayCard,
+			Payload: map[string]interface{}{"hand_index": float64(0)}},
+		{Seq: 1, Player: 0, Type: ActionEndTurn,
+			Payload: map[string]interface{}{}},
+	}
+
+	state1, _ := Replay(initial1, actions)
+	state2, _ := Replay(initial2, actions)
+
+	// Hand cards should have identical IDs
+	for i := range state1.Player[0].Hand {
+		if state1.Player[0].Hand[i].ID != state2.Player[0].Hand[i].ID {
+			t.Errorf("card ID mismatch at hand index %d: %s vs %s",
+				i, state1.Player[0].Hand[i].ID, state2.Player[0].Hand[i].ID)
+		}
+	}
+}
+
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 func findCardInHand(state *GameState, player int, key string) int {

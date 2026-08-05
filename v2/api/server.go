@@ -170,7 +170,7 @@ func (s *Server) handlePostAction(w http.ResponseWriter, r *http.Request) {
 		Payload: body.Payload,
 	}
 
-	// Validate by replaying the log and checking if the action is legal
+	// Replay the log to get current state
 	actions, err := s.Store.GetActions(r.Context(), gameID)
 	if err != nil {
 		log.Printf("GetActions: %v", err)
@@ -181,20 +181,14 @@ func (s *Server) handlePostAction(w http.ResponseWriter, r *http.Request) {
 	initial := game.NewGame()
 	currentState, _ := game.Replay(initial, actions)
 
-	// Check game not over
-	if currentState.Phase == game.PhaseGameOver {
-		writeError(w, http.StatusBadRequest, "game is over")
+	// Validate the action against current state
+	if err := game.ValidateAction(currentState, action); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
-	// Dry-run the action to validate
+	// Dry-run to compute the resulting state and events
 	nextState, events := game.ApplyAction(currentState, action)
-
-	// Check the action had an effect (if state didn't change, it was invalid)
-	if stateEqual(currentState, nextState) && action.Type != game.ActionEndTurn {
-		writeError(w, http.StatusBadRequest, "invalid action: card not in hand, no plays left, or board full")
-		return
-	}
 
 	// Append to log
 	if err := s.Store.AppendAction(r.Context(), gameID, action); err != nil {
@@ -205,7 +199,9 @@ func (s *Server) handlePostAction(w http.ResponseWriter, r *http.Request) {
 
 	// If game is over, update status
 	if nextState.Phase == game.PhaseGameOver {
-		_ = s.Store.SetStatus(r.Context(), gameID, "finished")
+		if err := s.Store.SetStatus(r.Context(), gameID, "finished"); err != nil {
+			log.Printf("SetStatus: %v", err)
+		}
 	}
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
@@ -233,22 +229,3 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
 }
 
-// stateEqual is a shallow comparison of the parts of state that
-// an action can modify. Used to detect invalid actions.
-func stateEqual(a, b *game.GameState) bool {
-	if a.Phase != b.Phase {
-		return false
-	}
-	for i := 0; i < 2; i++ {
-		if len(a.Player[i].Hand) != len(b.Player[i].Hand) {
-			return false
-		}
-		if len(a.Player[i].Board) != len(b.Player[i].Board) {
-			return false
-		}
-		if a.Player[i].PlaysUsed != b.Player[i].PlaysUsed {
-			return false
-		}
-	}
-	return true
-}

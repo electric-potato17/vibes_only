@@ -28,6 +28,9 @@ func NewMemoryStore() *MemoryStore {
 	}
 }
 
+// Close is a no-op for MemoryStore. Exists to satisfy the Store interface.
+func (s *MemoryStore) Close() error { return nil }
+
 // ── Players ──────────────────────────────────────────────────────────────────
 
 func (s *MemoryStore) GetOrCreatePlayer(username, password string) (*Player, error) {

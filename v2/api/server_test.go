@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 
 	"github.com/phil/cardgame/v2/game"
@@ -132,16 +133,17 @@ func TestGameOver(t *testing.T) {
 	p2 := createPlayer(t, srv, "frank", "pass")
 	gid := createGame(t, srv, p1, p2)
 
-	// Play farmers over multiple turns.
+	// Play farmers over multiple turns, alternating who ends the turn.
 	// Each farmer = 2 attack. Play up to 3 per turn.
 	// After 4 turns playing 3 farmers each: 12 × 2 = 24 attack → game over.
-	for turn := 0; turn < 5; turn++ {
+	endTurnPlayer := 0 // player 0 starts
+	for turn := 0; turn < 8; turn++ {
 		state := getState(t, srv, gid)
 		if state.Phase == "game_over" {
 			break
 		}
 
-		// Play up to 3 farmers this turn
+		// Play up to 3 farmers this turn for player 0
 		played := 0
 		for i := 0; i < len(state.Player[0].Hand) && played < state.Player[0].MaxPlays; i++ {
 			if state.Player[0].Hand[i].Key == "farmer" {
@@ -149,14 +151,14 @@ func TestGameOver(t *testing.T) {
 					"hand_index": float64(i),
 				})
 				played++
-				// Refresh state after each play (hand shifted)
 				state = getState(t, srv, gid)
 				i = -1
 			}
 		}
 
-		// End turn
-		postAction(t, srv, gid, 0, "end_turn", map[string]interface{}{})
+		// End turn as the current-turn player
+		postAction(t, srv, gid, endTurnPlayer, "end_turn", map[string]interface{}{})
+		endTurnPlayer = 1 - endTurnPlayer // alternate
 	}
 
 	state := getState(t, srv, gid)
@@ -261,16 +263,4 @@ func findCard(state *game.GameState, player int, key string) int {
 	return -1
 }
 
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	var buf [20]byte
-	i := len(buf)
-	for n > 0 {
-		i--
-		buf[i] = byte('0' + n%10)
-		n /= 10
-	}
-	return string(buf[i:])
-}
+func itoa(n int) string { return strconv.Itoa(n) }

@@ -12,6 +12,10 @@ import (
 // Store is the persistence interface for the card game.
 // The action log is the source of truth. Game state is derived by replaying it.
 type Store interface {
+	// ── Lifecycle ────────────────────────────────────────────────────────
+
+	Close() error
+
 	// ── Players ──────────────────────────────────────────────────────────
 
 	GetOrCreatePlayer(username, password string) (*Player, error)
@@ -31,7 +35,8 @@ type Store interface {
 	// GetGame returns the game metadata.
 	GetGame(ctx context.Context, gameID string) (*GameMeta, error)
 
-	// SetStatus updates the game status.
+	// SetStatus updates the game status. If status is "finished",
+	// sets finished_at to now().
 	SetStatus(ctx context.Context, gameID, status string) error
 
 	// ── Action Log ───────────────────────────────────────────────────────

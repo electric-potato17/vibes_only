@@ -27,7 +27,7 @@ func main() {
 		if err != nil {
 			log.Fatalf("postgres: %v", err)
 		}
-		defer pgStore.Close()
+		defer func() { _ = pgStore.Close() }()
 		st = pgStore
 		log.Println("using postgres store")
 	} else {
