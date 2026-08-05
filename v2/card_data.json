@@ -1,0 +1,18 @@
+{
+  "farmer": {
+    "name": "Farmer",
+    "attack": 2,
+    "cost": 4,
+    "duration": 1,
+    "effects": ["score"],
+    "description": "A humble farmer who works the land"
+  },
+  "knight": {
+    "name": "Knight",
+    "attack": 3,
+    "cost": 2,
+    "duration": 1,
+    "effects": [],
+    "description": "A brave warrior with sword and shield"
+  }
+}
