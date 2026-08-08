@@ -2,6 +2,8 @@ package game
 
 import (
 	"fmt"
+	"hash/fnv"
+	"strings"
 )
 
 // Phase represents the current phase of the game.
@@ -14,8 +16,8 @@ const (
 )
 
 // GameState is the full state of a game at a point in time.
-// It is derived by replaying the action log from the initial state.
-// It is never persisted — only the action log is.
+// It is derived by replaying the EVENT LOG from the initial state.
+// It is never persisted — only the event log is.
 type GameState struct {
 	Phase         Phase        `json:"phase"`
 	Turn          int          `json:"turn"`
@@ -24,19 +26,143 @@ type GameState struct {
 	DeckRemaining int          `json:"deck_remaining"`
 	DeckTotal     int          `json:"deck_total"`
 	Deck          *Deck        `json:"-"`
-	Winner        int          `json:"winner"` // -1 = none, 0 or 1 = winner index
+	Discard       []string     `json:"discard"` // card keys in discard pile
+	Winner        int          `json:"winner"`  // -1 = none, 0 or 1 = winner index
 	seed          int64        // shuffle seed, for deterministic replay
 	drawSeq       int          // monotonically increasing, for deterministic card IDs
+	// processed is the highest event seq replayed. Lives here so replay
+	// cursor is co-located with the state it tracks. JSON-skip via tag.
+	processed int `json:"-"`
 }
 
 // SideState holds one player's game state.
 type SideState struct {
-	Hand        []CardInstance `json:"hand"`
-	Board       []CardInstance `json:"board"`
-	AttackTotal int            `json:"attack_total"`
-	PlaysUsed   int            `json:"plays_used"`
-	MaxPlays    int            `json:"max_plays"`
+	Hand      []CardInstance `json:"hand"`
+	Board     []CardInstance `json:"board"`
+	Score     int            `json:"score"`
+	PlaysUsed int            `json:"plays_used"`
+	MaxPlays  int            `json:"max_plays"`
 }
+
+// ─── GameState CRUD Methods (the ONLY way to mutate state) ───
+
+// AddScore adds to a player's score.
+func (gs *GameState) AddScore(player int, amount int) {
+	gs.Player[player].Score += amount
+}
+
+// UsePlay increments plays used for a player.
+func (gs *GameState) UsePlay(player int) {
+	gs.Player[player].PlaysUsed++
+}
+
+// ResetPlays resets play counters for a new turn.
+func (gs *GameState) ResetPlays() {
+	for i := range gs.Player {
+		gs.Player[i].PlaysUsed = 0
+	}
+}
+
+// FlipTurn switches CurrentTurn to the other player.
+func (gs *GameState) FlipTurn() {
+	gs.CurrentTurn = 1 - gs.CurrentTurn
+}
+
+// MoveHandToBoard moves a card from hand to board.
+func (gs *GameState) MoveHandToBoard(player, handIndex int) CardInstance {
+	card := gs.Player[player].Hand[handIndex]
+	gs.Player[player].Hand = append(gs.Player[player].Hand[:handIndex], gs.Player[player].Hand[handIndex+1:]...)
+	gs.Player[player].Board = append(gs.Player[player].Board, card)
+	return card
+}
+
+// DiscardHandCard removes a card from a player's hand and adds it to the
+// discard pile. Returns the discarded card.
+func (gs *GameState) DiscardHandCard(player, handIndex int) CardInstance {
+	card := gs.Player[player].Hand[handIndex]
+	gs.Player[player].Hand = append(gs.Player[player].Hand[:handIndex], gs.Player[player].Hand[handIndex+1:]...)
+	gs.DiscardCard(card.Key)
+	return card
+}
+
+// RemoveFromBoard removes a card from board by index, returns it.
+func (gs *GameState) RemoveFromBoard(player, boardIndex int) CardInstance {
+	card := gs.Player[player].Board[boardIndex]
+	gs.Player[player].Board = append(gs.Player[player].Board[:boardIndex], gs.Player[player].Board[boardIndex+1:]...)
+	return card
+}
+
+// DiscardCard adds a card key to the discard pile.
+func (gs *GameState) DiscardCard(key string) {
+	gs.Discard = append(gs.Discard, key)
+}
+
+// DrawCards draws n cards for a player. Returns number drawn.
+func (gs *GameState) DrawCards(playerIdx, n int) int {
+	drawn := 0
+	for i := 0; i < n; i++ {
+		if !gs.drawCard(playerIdx) {
+			break
+		}
+		drawn++
+	}
+	return drawn
+}
+
+// drawCard draws one card from the deck into a player's hand.
+func (gs *GameState) drawCard(playerIdx int) bool {
+	const maxHandSize = 10
+	if len(gs.Player[playerIdx].Hand) >= maxHandSize {
+		return false
+	}
+	key, ok := gs.Deck.Draw()
+	if !ok {
+		return false
+	}
+	// Defensive: a deck built from a player collection could contain a
+	// key that hasn't been registered as a template (e.g. the API
+	// received a card buy that succeeded but the template file wasn't
+	// reloaded). Treat unknown templates as zero-duration rather than
+	// panicking — the card still enters the hand, it just expires
+	// immediately. The alternative was a process-wide crash that took
+	// down the API on every draw for that player.
+	tmpl := GetTemplate(key)
+	dur := 0
+	if tmpl != nil {
+		dur = tmpl.Duration
+	}
+	card := CardInstance{
+		ID:       gs.nextCardID(playerIdx),
+		Key:      key,
+		Duration: dur,
+	}
+	gs.Player[playerIdx].Hand = append(gs.Player[playerIdx].Hand, card)
+	return true
+}
+
+// SetPhase sets the game phase.
+func (gs *GameState) SetPhase(phase Phase) {
+	gs.Phase = phase
+}
+
+// SetWinner sets the winner.
+func (gs *GameState) SetWinner(winner int) {
+	gs.Winner = winner
+}
+
+// IncrementTurn increments the turn counter.
+func (gs *GameState) IncrementTurn() {
+	gs.Turn++
+}
+
+// RebuildDeckFromDiscard reshuffles discard pile into deck.
+func (gs *GameState) RebuildDeckFromDiscard() {
+	gs.Deck.remaining = gs.Discard
+	gs.Discard = nil
+	gs.Deck.Shuffle(int64(gs.Turn))
+}
+
+// ─── Deck / ID Helpers ───
 
 // DefaultDeck is the starting deck for a simple game.
 // TODO: loaded from player's deck in DB.
@@ -45,6 +171,16 @@ var DefaultDeck = []string{
 	"knight", "knight", "knight", "knight", "knight",
 	"farmer", "farmer", "farmer", "farmer", "farmer",
 	"knight", "knight", "knight", "knight", "knight",
+}
+
+// SeedFromString hashes any string into a deterministic int64 seed.
+// Same input → same output across runs and machines. Used to derive a game's
+// shuffle seed from its game ID so replay always matches.
+// Returns a positive int64 by using the lower 63 bits of the FNV-64a hash.
+func SeedFromString(s string) int64 {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(s))
+	return int64(h.Sum64() & 0x7FFFFFFFFFFFFFFF)
 }
 
 // NewGame creates the initial game state.
@@ -56,13 +192,26 @@ func NewGame() *GameState {
 
 // NewGameWithSeed creates a game with a specific shuffle seed.
 func NewGameWithSeed(seed int64) *GameState {
+	return NewGameWithDeck(DefaultDeck, seed)
+}
+
+// NewGameWithDeck creates a game with a custom deck.
+// The deck is a list of card keys (e.g., ["farmer", "knight", "farmer", ...]).
+// The seed determines the shuffle order. If seed == 0, a deterministic seed
+// is derived from the deck keys themselves (for replay from log).
+func NewGameWithDeck(deckKeys []string, seed int64) *GameState {
+	if seed == 0 {
+		// Derive seed from deck keys for replay determinism
+		seed = SeedFromString(strings.Join(deckKeys, ","))
+	}
 	gs := &GameState{
 		Phase:       PhasePlanning,
 		Turn:        1,
 		CurrentTurn: 0, // player 0 goes first
-		Deck:        NewDeck(DefaultDeck),
+		Deck:        NewDeck(deckKeys),
 		Winner:      -1,
 		seed:        seed,
+		processed:   -1,
 	}
 	gs.Deck.Shuffle(seed)
 
@@ -81,6 +230,10 @@ func NewGameWithSeed(seed int64) *GameState {
 		}
 	}
 
+	// Initialize deck counters
+	gs.DeckRemaining = gs.Deck.Remaining()
+	gs.DeckTotal = gs.Deck.Total()
+
 	return gs
 }
 
@@ -93,18 +246,20 @@ func (gs *GameState) Clone() *GameState {
 		Deck:          gs.Deck.Clone(),
 		DeckRemaining: gs.Deck.Remaining(),
 		DeckTotal:     gs.Deck.Total(),
+		Discard:       append([]string(nil), gs.Discard...),
 		Winner:        gs.Winner,
 		seed:          gs.seed,
 		drawSeq:       gs.drawSeq,
+		processed:     gs.processed,
 	}
 
 	for i := range gs.Player {
 		c.Player[i] = SideState{
-			Hand:        cloneCards(gs.Player[i].Hand),
-			Board:       cloneCards(gs.Player[i].Board),
-			AttackTotal: gs.Player[i].AttackTotal,
-			PlaysUsed:   gs.Player[i].PlaysUsed,
-			MaxPlays:    gs.Player[i].MaxPlays,
+			Hand:      cloneCards(gs.Player[i].Hand),
+			Board:     cloneCards(gs.Player[i].Board),
+			Score:     gs.Player[i].Score,
+			PlaysUsed: gs.Player[i].PlaysUsed,
+			MaxPlays:  gs.Player[i].MaxPlays,
 		}
 	}
 
@@ -117,25 +272,6 @@ func cloneCards(in []CardInstance) []CardInstance {
 	return out
 }
 
-// drawCard draws one card from the deck into a player's hand.
-func (gs *GameState) drawCard(playerIdx int) bool {
-	const maxHandSize = 10
-	if len(gs.Player[playerIdx].Hand) >= maxHandSize {
-		return false
-	}
-	key, ok := gs.Deck.Draw()
-	if !ok {
-		return false
-	}
-	card := CardInstance{
-		ID:       gs.nextCardID(playerIdx),
-		Key:      key,
-		Duration: GetTemplate(key).Duration,
-	}
-	gs.Player[playerIdx].Hand = append(gs.Player[playerIdx].Hand, card)
-	return true
-}
-
 // nextCardID generates a deterministic card ID. Same seed + same draw sequence
 // always produces the same IDs. This makes replay truly deterministic.
 func (gs *GameState) nextCardID(playerIdx int) string {
@@ -143,37 +279,22 @@ func (gs *GameState) nextCardID(playerIdx int) string {
 	return fmt.Sprintf("c-%d-%d", gs.drawSeq, playerIdx)
 }
 
-// DrawCards draws n cards for a player.
-func (gs *GameState) DrawCards(playerIdx, n int) int {
-	drawn := 0
-	for i := 0; i < n; i++ {
-		if !gs.drawCard(playerIdx) {
-			break
-		}
-		drawn++
-	}
-	return drawn
-}
-
-// ResetPlays resets play counters for a new turn.
-func (gs *GameState) ResetPlays() {
-	for i := range gs.Player {
-		gs.Player[i].PlaysUsed = 0
-	}
-}
-
-// FlipTurn switches CurrentTurn to the other player.
-func (gs *GameState) FlipTurn() {
-	gs.CurrentTurn = 1 - gs.CurrentTurn
-}
-
 // Summary returns a compact string for debugging.
 func (gs *GameState) Summary() string {
 	return fmt.Sprintf(
-		"Turn %d | %s | P0: hand=%d board=%d atk=%d | P1: hand=%d board=%d atk=%d | Deck: %d",
+		"Turn %d | %s | P0: hand=%d board=%d score=%d | P1: hand=%d board=%d score=%d | Deck: %d",
 		gs.Turn, gs.Phase,
-		len(gs.Player[0].Hand), len(gs.Player[0].Board), gs.Player[0].AttackTotal,
-		len(gs.Player[1].Hand), len(gs.Player[1].Board), gs.Player[1].AttackTotal,
+		len(gs.Player[0].Hand), len(gs.Player[0].Board), gs.Player[0].Score,
+		len(gs.Player[1].Hand), len(gs.Player[1].Board), gs.Player[1].Score,
 		gs.Deck.Remaining(),
 	)
 }
+
+// ─── Constants ───
+
+const (
+	maxBoardSize   = 10
+	scoreThreshold = 20
+	startingHand   = 6
+	drawPerTurn    = 2
+)
