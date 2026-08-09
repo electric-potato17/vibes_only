@@ -82,6 +82,13 @@ type Store interface {
 	// SaveDeckCollection replaces the deck's card collection.
 	SaveDeckCollection(ctx context.Context, deckID string, cards map[string]int) error
 
+	// ─── Deck Matchmaking ────────────────────────────────────────────────────────
+	// GetDeckElo returns the deck's matchmaking ELO.
+	GetDeckElo(ctx context.Context, deckID string) (int, error)
+
+	// UpdateDeckElo updates the deck's matchmaking ELO.
+	UpdateDeckElo(ctx context.Context, deckID string, delta int) error
+
 	// ─── Shop ──────────────────────────────────────────────────────────────
 	// GetPackCatalog returns available pack types and their costs.
 	GetPackCatalog(ctx context.Context) ([]PackInfo, error)
@@ -108,10 +115,11 @@ type DeckMeta struct {
 	ID              string         `json:"id"`
 	PlayerID        string         `json:"player_id"`
 	Name            string         `json:"name"`
-	Cards           Deck           `json:"cards"`            // the deck list for games
-	Coins           int            `json:"coins"`            // this deck's currency
-	Collection      map[string]int `json:"collection"`       // owned cards for this deck
-	MatchmakingElo  int            `json:"matchmaking_elo"`  // for future matchmaking
+	Cards           Deck           `json:"cards"`              // the deck list for games
+	Coins           int            `json:"coins"`              // this deck's currency
+	Collection      map[string]int `json:"collection"`         // owned cards for this deck
+	MatchmakingElo  int            `json:"matchmaking_elo"`    // for matchmaking
+	MatchesPlayed   int            `json:"matches_played"`     // number of games played with this deck
 	CreatedAt       string         `json:"created_at"`
 	UpdatedAt       string         `json:"updated_at"`
 }

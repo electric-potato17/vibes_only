@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS decks (
     coins           INT   NOT NULL DEFAULT 0,     -- this deck's currency
     collection      JSONB NOT NULL DEFAULT '{}',  -- card_key -> count (owned cards for this deck)
     matchmaking_elo INT   NOT NULL DEFAULT 1000,  -- for future matchmaking
+    matches_played  INT   NOT NULL DEFAULT 0,     -- number of games played with this deck
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );

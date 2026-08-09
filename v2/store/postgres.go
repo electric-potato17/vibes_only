@@ -534,6 +534,31 @@ func (s *PostgresStore) SellCard(ctx context.Context, deckID, cardKey string) (i
 	return sellValue, nil
 }
 
+// ─── Deck Matchmaking ────────────────────────────────────────────────────────────
+
+func (s *PostgresStore) GetDeckElo(ctx context.Context, deckID string) (int, error) {
+	var elo int
+	err := s.pool.QueryRow(ctx,
+		`SELECT matchmaking_elo FROM decks WHERE id = $1`,
+		deckID,
+	).Scan(&elo)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, fmt.Errorf("deck %s not found", deckID)
+	}
+	if err != nil {
+		return 0, err
+	}
+	return elo, nil
+}
+
+func (s *PostgresStore) UpdateDeckElo(ctx context.Context, deckID string, delta int) error {
+	_, err := s.pool.Exec(ctx,
+		`UPDATE decks SET matchmaking_elo = GREATEST(matchmaking_elo + $1, 100), matches_played = matches_played + 1 WHERE id = $2`,
+		delta, deckID,
+	)
+	return err
+}
+
 // ApplyAction performs an atomic read-validate-append for a game action.
 // Uses a database transaction to ensure atomicity.
 func (s *PostgresStore) ApplyAction(

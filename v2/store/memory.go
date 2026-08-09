@@ -548,3 +548,34 @@ func (s *MemoryStore) SellCard(ctx context.Context, deckID, cardKey string) (int
 
 	return sellValue, nil
 }
+
+// ─── Deck Matchmaking ────────────────────────────────────────────────────────────
+
+func (s *MemoryStore) GetDeckElo(ctx context.Context, deckID string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	d, ok := s.decks[deckID]
+	if !ok {
+		return 0, fmt.Errorf("deck %s not found", deckID)
+	}
+	return d.MatchmakingElo, nil
+}
+
+func (s *MemoryStore) UpdateDeckElo(ctx context.Context, deckID string, delta int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	d, ok := s.decks[deckID]
+	if !ok {
+		return fmt.Errorf("deck %s not found", deckID)
+	}
+
+	d.MatchmakingElo += delta
+	if d.MatchmakingElo < 100 {
+		d.MatchmakingElo = 100 // floor
+	}
+	d.MatchesPlayed++
+
+	return nil
+}
