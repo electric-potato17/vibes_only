@@ -38,15 +38,35 @@ func TestIntegration_FullGameViaAPI(t *testing.T) {
 	srv := httptest.NewServer(api.NewServer(st))
 	defer srv.Close()
 
-	// Create two players and a game via the API
+	// Create two players via the API
 	p0 := mustCreatePlayer(t, srv.URL, "alice", "pass")
 	p1 := mustCreatePlayer(t, srv.URL, "bob", "pass")
-	gid := mustCreateGame(t, srv.URL, p0, p1)
+
+	// Create decks for each player (use store directly)
+	d0, err := st.CreateDeck(context.Background(), p0, "Deck A")
+	if err != nil {
+		t.Fatalf("CreateDeck: %v", err)
+	}
+	d1, err := st.CreateDeck(context.Background(), p1, "Deck B")
+	if err != nil {
+		t.Fatalf("CreateDeck: %v", err)
+	}
+
+	// Add cards to decks
+	if err := st.SaveDeckCards(context.Background(), d0.ID, store.Deck{"farmer": 10, "knight": 10}); err != nil {
+		t.Fatalf("SaveDeckCards: %v", err)
+	}
+	if err := st.SaveDeckCards(context.Background(), d1.ID, store.Deck{"farmer": 10, "knight": 10}); err != nil {
+		t.Fatalf("SaveDeckCards: %v", err)
+	}
+
+	// Create a game with deck IDs
+	gid := mustCreateGameWithDecks(t, srv.URL, d0.ID, d1.ID)
 
 	if gid == "" {
 		t.Fatal("create game returned empty id")
 	}
-	t.Logf("created game %s between %s and %s", gid, p0, p1)
+	t.Logf("created game %s between deck %s and %s", gid, d0.ID, d1.ID)
 
 	// Two independent stub providers, each controlling one player.
 	// Different seeds so they play differently.
@@ -103,9 +123,9 @@ func mustCreatePlayer(t *testing.T, baseURL, username, password string) string {
 	return out.PlayerID
 }
 
-func mustCreateGame(t *testing.T, baseURL, p0, p1 string) string {
+func mustCreateGameWithDecks(t *testing.T, baseURL, deckID0, deckID1 string) string {
 	t.Helper()
-	body := strings.NewReader(`{"player_ids":["` + p0 + `","` + p1 + `"]}`)
+	body := strings.NewReader(`{"deck_ids":["` + deckID0 + `","` + deckID1 + `"]}`)
 	resp, err := post(baseURL+"/api/games", body)
 	if err != nil {
 		t.Fatalf("create game: %v", err)

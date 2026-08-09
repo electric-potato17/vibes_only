@@ -44,16 +44,14 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/games/{gameID}/state", s.handleGetState)
 	s.mux.HandleFunc("GET /api/games/{gameID}/replay", s.handleReplay)
 	s.mux.HandleFunc("POST /api/games/{gameID}/action", s.handlePostAction)
-	s.mux.HandleFunc("GET /api/players/{id}/cards", s.handleGetPlayerCards)
-	s.mux.HandleFunc("GET /api/players/{id}/coins", s.handleGetCoins)
-	s.mux.HandleFunc("POST /api/shop/buy", s.handleBuyCard)
-	s.mux.HandleFunc("GET /api/shop", s.handleShop)
-	// New shop endpoints
-	s.mux.HandleFunc("GET /api/shop/catalog", s.handleShopCatalog)
-	s.mux.HandleFunc("POST /api/shop/open-pack", s.handleOpenPack)
-	s.mux.HandleFunc("POST /api/shop/sell", s.handleSellCard)
-	s.mux.HandleFunc("GET /api/players/{id}/collection", s.handleGetCollection)
-	s.mux.HandleFunc("POST /api/players/{id}/deck", s.handleSaveDeck)
+	// Deck-scoped shop & collection
+	s.mux.HandleFunc("GET /api/decks/{id}/shop/catalog", s.handleShopCatalog)
+	s.mux.HandleFunc("POST /api/decks/{id}/shop/open-pack", s.handleOpenPack)
+	s.mux.HandleFunc("POST /api/decks/{id}/shop/sell", s.handleSellCard)
+	s.mux.HandleFunc("GET /api/decks/{id}/collection", s.handleGetCollection)
+	s.mux.HandleFunc("POST /api/decks/{id}/currency", s.handleAwardCoins)
+	s.mux.HandleFunc("GET /api/decks/{id}/currency", s.handleGetCoins)
+	s.mux.HandleFunc("POST /api/decks/{id}/deck", s.handleSaveDeck)
 }
 
 // ─── Helpers (shared across handlers) ──────────────────────────────────────────
@@ -153,28 +151,28 @@ func (s *Server) handleCreatePlayer(w http.ResponseWriter, r *http.Request) {
 }
 
 // POST /api/games
-// Body: { "player_ids": ["p1", "p2"] }
+// Body: { "deck_ids": ["deck1", "deck2"] }
 func (s *Server) handleCreateGame(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		PlayerIDs []string `json:"player_ids"`
+		DeckIDs []string `json:"deck_ids"`
 	}
-	if err := decodeJSON(r, &body); err != nil || len(body.PlayerIDs) < 2 {
-		writeError(w, http.StatusBadRequest, "player_ids must have 2 entries")
+	if err := decodeJSON(r, &body); err != nil || len(body.DeckIDs) < 2 {
+		writeError(w, http.StatusBadRequest, "deck_ids must have 2 entries")
 		return
 	}
 
-	playerIDs := [2]string{body.PlayerIDs[0], body.PlayerIDs[1]}
+	deckIDs := [2]string{body.DeckIDs[0], body.DeckIDs[1]}
 
-	// Load each player's deck from their collection
+	// Load each deck's card list
 	var combinedDeck []string
-	for _, pid := range playerIDs {
-		deck, err := s.Store.GetDeck(r.Context(), pid)
+	for _, did := range deckIDs {
+		deck, err := s.Store.GetDeck(r.Context(), did)
 		if err != nil {
 			log.Printf("GetDeck: %v", err)
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
-		for cardKey, count := range deck {
+		for cardKey, count := range deck.Cards {
 			for i := 0; i < count; i++ {
 				combinedDeck = append(combinedDeck, cardKey)
 			}
@@ -187,7 +185,7 @@ func (s *Server) handleCreateGame(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Create game with combined deck
-	gid, err := s.Store.CreateGameWithDeck(r.Context(), playerIDs, combinedDeck)
+	gid, err := s.Store.CreateGameWithDeck(r.Context(), deckIDs, combinedDeck)
 	if err != nil {
 		log.Printf("CreateGame: %v", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
@@ -363,11 +361,11 @@ func (s *Server) handlePostAction(w http.ResponseWriter, r *http.Request) {
 		if err := s.Store.SetStatus(r.Context(), gameID, "finished"); err != nil {
 			log.Printf("SetStatus: %v", err)
 		}
-		// Get game metadata to find winner's player ID
+		// Get game metadata to find winner's deck ID
 		g, err := s.Store.GetGame(r.Context(), gameID)
-		if err == nil && initial.Winner >= 0 && initial.Winner < len(g.PlayerIDs) {
-			if err := s.Store.AwardCoins(r.Context(), g.PlayerIDs[initial.Winner], 10); err != nil {
-				log.Printf("AwardCoins: %v", err)
+		if err == nil && initial.Winner >= 0 && initial.Winner < len(g.DeckIDs) {
+			if err := s.Store.AwardDeckCoins(r.Context(), g.DeckIDs[initial.Winner], 10); err != nil {
+				log.Printf("AwardDeckCoins: %v", err)
 			}
 		}
 	}
@@ -383,14 +381,19 @@ func (s *Server) handlePostAction(w http.ResponseWriter, r *http.Request) {
 // that records it. The seq is filled in by the store on append. Returns
 // nil for an unsupported action type — callers should already have
 // validated the type.
-func userActionToEvent(t game.UserActionType, player, handIdx int) *game.Event {
+func userActionToEvent(t game.UserActionType, player, handIdx int, payload map[string]any) *game.Event {
 	switch t {
 	case game.UserActionPlayCard:
+		p := map[string]any{"hand_index": handIdx}
+		// Include hand_order if provided for sequencing triggers
+		if order, ok := payload["hand_order"]; ok {
+			p["hand_order"] = order
+		}
 		return &game.Event{
 			Type:    game.EventBeforeCardPlayed,
 			Player:  player,
 			Detail:  "play_card",
-			Payload: map[string]any{"hand_index": handIdx},
+			Payload: p,
 		}
 	case game.UserActionEndTurn:
 		return &game.Event{
@@ -407,129 +410,6 @@ func userActionToEvent(t game.UserActionType, player, handIdx int) *game.Event {
 		}
 	}
 	return nil
-}
-
-// ─── Player Cards ──────────────────────────────────────────────────
-
-// GET /api/players/{id}/cards
-func (s *Server) handleGetPlayerCards(w http.ResponseWriter, r *http.Request) {
-	playerID := r.PathValue("id")
-
-	cards, err := s.Store.GetPlayerCards(r.Context(), playerID)
-	if err != nil {
-		log.Printf("GetPlayerCards: %v", err)
-		writeError(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"cards": cards,
-	})
-}
-
-// ─── Player Currency ────────────────────────────────────────────────
-
-// GET /api/players/{id}/coins
-func (s *Server) handleGetCoins(w http.ResponseWriter, r *http.Request) {
-	playerID := r.PathValue("id")
-
-	coins, err := s.Store.GetCoins(r.Context(), playerID)
-	if err != nil {
-		log.Printf("GetCoins: %v", err)
-		writeError(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"coins": coins,
-	})
-}
-
-// ─── Shop ────────────────────────────────────────────────────────────
-
-// GET /api/shop
-// Returns the list of available cards and their prices.
-func (s *Server) handleShop(w http.ResponseWriter, r *http.Request) {
-	shop := []map[string]interface{}{
-		{"key": "farmer", "name": "Farmer", "price": 5},
-		{"key": "knight", "name": "Knight", "price": 8},
-	}
-	writeJSON(w, http.StatusOK, map[string]interface{}{"items": shop})
-}
-
-// POST /api/shop/buy
-// Body: { "player_id": "...", "card_key": "farmer" }
-func (s *Server) handleBuyCard(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		PlayerID string `json:"player_id"`
-		CardKey  string `json:"card_key"`
-	}
-	if err := decodeJSON(r, &body); err != nil || body.PlayerID == "" || body.CardKey == "" {
-		writeError(w, http.StatusBadRequest, "player_id and card_key required")
-		return
-	}
-
-	// Look up the card price from the shop
-	price := cardPrice(body.CardKey)
-	if price < 0 {
-		writeError(w, http.StatusBadRequest, "unknown card: "+body.CardKey)
-		return
-	}
-
-	// Check balance
-	coins, err := s.Store.GetCoins(r.Context(), body.PlayerID)
-	if err != nil {
-		log.Printf("GetCoins: %v", err)
-		writeError(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	if coins < price {
-		writeError(w, 402, "not enough coins")
-		return
-	}
-
-	// Deduct coins
-	if err := s.Store.AwardCoins(r.Context(), body.PlayerID, -price); err != nil {
-		log.Printf("AwardCoins: %v", err)
-		writeError(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-
-	// Add card to collection
-	cards, err := s.Store.GetPlayerCards(r.Context(), body.PlayerID)
-	if err != nil {
-		// Rollback coins on failure
-		_ = s.Store.AwardCoins(r.Context(), body.PlayerID, price)
-		log.Printf("GetPlayerCards: %v", err)
-		writeError(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	cards[body.CardKey]++
-	if err := s.Store.SavePlayerCards(r.Context(), body.PlayerID, cards); err != nil {
-		// Rollback coins on failure
-		_ = s.Store.AwardCoins(r.Context(), body.PlayerID, price)
-		log.Printf("SavePlayerCards: %v", err)
-		writeError(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"ok":       true,
-		"card_key": body.CardKey,
-		"price":    price,
-		"coins":    coins - price,
-	})
-}
-
-func cardPrice(key string) int {
-	switch key {
-	case "farmer":
-		return 5
-	case "knight":
-		return 8
-	default:
-		return -1
-	}
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -549,9 +429,9 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
 }
 
-// ─── Shop ────────────────────────────────────────────────────────────────
+// ─── Deck-scoped Shop Handlers ───────────────────────────────────────────────────
 
-// GET /api/shop/catalog - Returns available pack types
+// GET /api/decks/{id}/shop/catalog - Returns available pack types
 func (s *Server) handleShopCatalog(w http.ResponseWriter, r *http.Request) {
 	catalog, err := s.Store.GetPackCatalog(r.Context())
 	if err != nil {
@@ -562,21 +442,20 @@ func (s *Server) handleShopCatalog(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]interface{}{"packs": catalog})
 }
 
-// POST /api/shop/open-pack - Body: { "player_id": "...", "pack_type": "basic" }
+// POST /api/decks/{id}/shop/open-pack - Body: { "pack_type": "basic" }
 func (s *Server) handleOpenPack(w http.ResponseWriter, r *http.Request) {
+	deckID := r.PathValue("id")
 	var body struct {
-		PlayerID string `json:"player_id"`
 		PackType string `json:"pack_type"`
 	}
-	if err := decodeJSON(r, &body); err != nil || body.PlayerID == "" || body.PackType == "" {
-		writeError(w, http.StatusBadRequest, "player_id and pack_type required")
+	if err := decodeJSON(r, &body); err != nil || body.PackType == "" {
+		writeError(w, http.StatusBadRequest, "pack_type required")
 		return
 	}
 
-	cards, err := s.Store.OpenPack(r.Context(), body.PlayerID, body.PackType)
+	cards, err := s.Store.OpenPack(r.Context(), deckID, body.PackType)
 	if err != nil {
 		log.Printf("OpenPack: %v", err)
-		// Check for specific errors
 		errMsg := err.Error()
 		if strings.Contains(errMsg, "not enough coins") {
 			writeError(w, 402, errMsg)
@@ -586,29 +465,33 @@ func (s *Server) handleOpenPack(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, errMsg)
 			return
 		}
+		if strings.Contains(errMsg, "not found") {
+			writeError(w, http.StatusNotFound, errMsg)
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 
-	coins, _ := s.Store.GetCoins(r.Context(), body.PlayerID)
+	coins, _ := s.Store.GetDeckCoins(r.Context(), deckID)
 	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"cards":         cards,
+		"cards":           cards,
 		"coins_remaining": coins,
 	})
 }
 
-// POST /api/shop/sell - Body: { "player_id": "...", "card_key": "farmer" }
+// POST /api/decks/{id}/shop/sell - Body: { "card_key": "farmer" }
 func (s *Server) handleSellCard(w http.ResponseWriter, r *http.Request) {
+	deckID := r.PathValue("id")
 	var body struct {
-		PlayerID string `json:"player_id"`
-		CardKey  string `json:"card_key"`
+		CardKey string `json:"card_key"`
 	}
-	if err := decodeJSON(r, &body); err != nil || body.PlayerID == "" || body.CardKey == "" {
-		writeError(w, http.StatusBadRequest, "player_id and card_key required")
+	if err := decodeJSON(r, &body); err != nil || body.CardKey == "" {
+		writeError(w, http.StatusBadRequest, "card_key required")
 		return
 	}
 
-	coinsEarned, err := s.Store.SellCard(r.Context(), body.PlayerID, body.CardKey)
+	coinsEarned, err := s.Store.SellCard(r.Context(), deckID, body.CardKey)
 	if err != nil {
 		log.Printf("SellCard: %v", err)
 		errMsg := err.Error()
@@ -616,32 +499,72 @@ func (s *Server) handleSellCard(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, errMsg)
 			return
 		}
+		if strings.Contains(errMsg, "not found") {
+			writeError(w, http.StatusNotFound, errMsg)
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 
-	coins, _ := s.Store.GetCoins(r.Context(), body.PlayerID)
+	coins, _ := s.Store.GetDeckCoins(r.Context(), deckID)
 	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"coins_earned": coinsEarned,
-		"coins_remaining": coins,
+		"coins_earned":     coinsEarned,
+		"coins_remaining":  coins,
 	})
 }
 
-// GET /api/players/{id}/collection - Returns player's card collection
+// GET /api/decks/{id}/collection - Returns deck's card collection
 func (s *Server) handleGetCollection(w http.ResponseWriter, r *http.Request) {
-	playerID := r.PathValue("id")
-	cards, err := s.Store.GetPlayerCards(r.Context(), playerID)
+	deckID := r.PathValue("id")
+	cards, err := s.Store.GetDeckCollection(r.Context(), deckID)
 	if err != nil {
-		log.Printf("GetPlayerCards: %v", err)
+		log.Printf("GetDeckCollection: %v", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{"cards": cards})
 }
 
-// POST /api/players/{id}/deck - Body: { "cards": { "farmer": 10, "knight": 5 } }
+// GET /api/decks/{id}/currency - Returns deck's coin balance
+func (s *Server) handleGetCoins(w http.ResponseWriter, r *http.Request) {
+	deckID := r.PathValue("id")
+	coins, err := s.Store.GetDeckCoins(r.Context(), deckID)
+	if err != nil {
+		log.Printf("GetDeckCoins: %v", err)
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"coins": coins})
+}
+
+// POST /api/decks/{id}/currency - Body: { "amount": 5 }
+func (s *Server) handleAwardCoins(w http.ResponseWriter, r *http.Request) {
+	deckID := r.PathValue("id")
+	var body struct {
+		Amount int `json:"amount"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "amount required")
+		return
+	}
+
+	if err := s.Store.AwardDeckCoins(r.Context(), deckID, body.Amount); err != nil {
+		log.Printf("AwardDeckCoins: %v", err)
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+
+	coins, _ := s.Store.GetDeckCoins(r.Context(), deckID)
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"coins": coins,
+		"ok":    true,
+	})
+}
+
+// POST /api/decks/{id}/deck - Body: { "cards": { "farmer": 10, "knight": 5 } }
 func (s *Server) handleSaveDeck(w http.ResponseWriter, r *http.Request) {
-	playerID := r.PathValue("id")
+	deckID := r.PathValue("id")
 	var body struct {
 		Cards map[string]int `json:"cards"`
 	}
@@ -650,8 +573,14 @@ func (s *Server) handleSaveDeck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.Store.SavePlayerCards(r.Context(), playerID, body.Cards); err != nil {
-		log.Printf("SavePlayerCards: %v", err)
+	// Convert to store.Deck type
+	deck := make(store.Deck, len(body.Cards))
+	for k, v := range body.Cards {
+		deck[k] = v
+	}
+
+	if err := s.Store.SaveDeckCards(r.Context(), deckID, deck); err != nil {
+		log.Printf("SaveDeckCards: %v", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}

@@ -84,31 +84,68 @@ func (s *PostgresStore) GetOrCreatePlayer(ctx context.Context, username, passwor
 
 // ─── Decks ────────────────────────────────────────────────────────────────────
 
-func (s *PostgresStore) GetDeck(ctx context.Context, playerID string) (Deck, error) {
-	var raw []byte
+func (s *PostgresStore) CreateDeck(ctx context.Context, playerID, name string) (*DeckMeta, error) {
+	deckID := "d-" + newID(8)
+	_, err := s.pool.Exec(ctx,
+		`INSERT INTO decks (id, player_id, name, cards, coins, collection, matchmaking_elo) VALUES ($1, $2, $3, '{}', 0, '{}', 1000)`,
+		deckID, playerID, name,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create deck: %w", err)
+	}
+	return s.GetDeck(ctx, deckID)
+}
+
+func (s *PostgresStore) GetDeck(ctx context.Context, deckID string) (*DeckMeta, error) {
+	var d DeckMeta
+	var cardsRaw, collectionRaw []byte
 	err := s.pool.QueryRow(ctx,
-		`SELECT cards FROM decks WHERE player_id = $1`, playerID,
-	).Scan(&raw)
+		`SELECT id, player_id, name, cards, coins, collection, matchmaking_elo, created_at, updated_at FROM decks WHERE id = $1`,
+		deckID,
+	).Scan(&d.ID, &d.PlayerID, &d.Name, &cardsRaw, &d.Coins, &collectionRaw, &d.MatchmakingElo, &d.CreatedAt, &d.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Deck{}, nil
+		return nil, fmt.Errorf("deck %s not found", deckID)
 	}
 	if err != nil {
 		return nil, err
 	}
-	var deck Deck
-	return deck, json.Unmarshal(raw, &deck)
+	_ = json.Unmarshal(cardsRaw, &d.Cards)
+	_ = json.Unmarshal(collectionRaw, &d.Collection)
+	return &d, nil
 }
 
-// SetDeck sets a player's deck.
-func (s *PostgresStore) SetDeck(ctx context.Context, playerID string, deck Deck) error {
-	raw, err := json.Marshal(deck)
+func (s *PostgresStore) GetDecksForPlayer(ctx context.Context, playerID string) ([]*DeckMeta, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT id, player_id, name, cards, coins, collection, matchmaking_elo, created_at, updated_at FROM decks WHERE player_id = $1`,
+		playerID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query decks: %w", err)
+	}
+	defer rows.Close()
+
+	var out []*DeckMeta
+	for rows.Next() {
+		var d DeckMeta
+		var cardsRaw, collectionRaw []byte
+		if err := rows.Scan(&d.ID, &d.PlayerID, &d.Name, &cardsRaw, &d.Coins, &collectionRaw, &d.MatchmakingElo, &d.CreatedAt, &d.UpdatedAt); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal(cardsRaw, &d.Cards)
+		_ = json.Unmarshal(collectionRaw, &d.Collection)
+		out = append(out, &d)
+	}
+	return out, rows.Err()
+}
+
+func (s *PostgresStore) SaveDeckCards(ctx context.Context, deckID string, cards Deck) error {
+	raw, err := json.Marshal(cards)
 	if err != nil {
 		return fmt.Errorf("marshal deck: %w", err)
 	}
 	_, err = s.pool.Exec(ctx,
-		`INSERT INTO decks (player_id, cards) VALUES ($1, $2)
-		 ON CONFLICT (player_id) DO UPDATE SET cards = $2`,
-		playerID, raw,
+		`UPDATE decks SET cards = $1, updated_at = now() WHERE id = $2`,
+		raw, deckID,
 	)
 	return err
 }
@@ -285,16 +322,16 @@ func (s *PostgresStore) SavePlayerCards(ctx context.Context, playerID string, ca
 	return nil
 }
 
-// ─── Player Currency ─────────────────────────────────────────────────────────
+// ─── Deck Currency ─────────────────────────────────────────────────────────────
 
-func (s *PostgresStore) GetCoins(ctx context.Context, playerID string) (int, error) {
+func (s *PostgresStore) GetDeckCoins(ctx context.Context, deckID string) (int, error) {
 	var coins int
 	err := s.pool.QueryRow(ctx,
-		`SELECT coins FROM player_currency WHERE player_id = $1`,
-		playerID,
+		`SELECT coins FROM decks WHERE id = $1`,
+		deckID,
 	).Scan(&coins)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, nil
+		return 0, fmt.Errorf("deck %s not found", deckID)
 	}
 	if err != nil {
 		return 0, err
@@ -302,11 +339,44 @@ func (s *PostgresStore) GetCoins(ctx context.Context, playerID string) (int, err
 	return coins, nil
 }
 
-func (s *PostgresStore) AwardCoins(ctx context.Context, playerID string, amount int) error {
+func (s *PostgresStore) AwardDeckCoins(ctx context.Context, deckID string, amount int) error {
 	_, err := s.pool.Exec(ctx,
-		`INSERT INTO player_currency (player_id, coins) VALUES ($1, $2)
-		 ON CONFLICT (player_id) DO UPDATE SET coins = player_currency.coins + $2`,
-		playerID, amount,
+		`UPDATE decks SET coins = coins + $1 WHERE id = $2`,
+		amount, deckID,
+	)
+	return err
+}
+
+// ─── Deck Collection ────────────────────────────────────────────────────────────
+
+func (s *PostgresStore) GetDeckCollection(ctx context.Context, deckID string) (map[string]int, error) {
+	var collectionRaw []byte
+	err := s.pool.QueryRow(ctx,
+		`SELECT collection FROM decks WHERE id = $1`,
+		deckID,
+	).Scan(&collectionRaw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return map[string]int{}, fmt.Errorf("deck %s not found", deckID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	var cards map[string]int
+	_ = json.Unmarshal(collectionRaw, &cards)
+	if cards == nil {
+		cards = make(map[string]int)
+	}
+	return cards, nil
+}
+
+func (s *PostgresStore) SaveDeckCollection(ctx context.Context, deckID string, cards map[string]int) error {
+	raw, err := json.Marshal(cards)
+	if err != nil {
+		return fmt.Errorf("marshal collection: %w", err)
+	}
+	_, err = s.pool.Exec(ctx,
+		`UPDATE decks SET collection = $1 WHERE id = $2`,
+		raw, deckID,
 	)
 	return err
 }
@@ -320,9 +390,9 @@ func (s *PostgresStore) GetPackCatalog(ctx context.Context) ([]PackInfo, error) 
 	return catalog, nil
 }
 
-// OpenPack opens a booster pack for the player.
+// OpenPack opens a booster pack for the deck.
 // Uses a transaction to ensure atomicity: deduct coins + add cards.
-func (s *PostgresStore) OpenPack(ctx context.Context, playerID, packType string) ([]string, error) {
+func (s *PostgresStore) OpenPack(ctx context.Context, deckID, packType string) ([]string, error) {
 	// Find the pack definition
 	var pack *PackInfo
 	for i := range packCatalog {
@@ -347,8 +417,8 @@ func (s *PostgresStore) OpenPack(ctx context.Context, playerID, packType string)
 	// Check and deduct coins in one query
 	var coins int
 	err = tx.QueryRow(ctx,
-		`UPDATE player_currency SET coins = coins - $1 WHERE player_id = $2 AND coins >= $1 RETURNING coins`,
-		pack.Cost, playerID,
+		`UPDATE decks SET coins = coins - $1 WHERE id = $2 AND coins >= $1 RETURNING coins`,
+		pack.Cost, deckID,
 	).Scan(&coins)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -358,19 +428,22 @@ func (s *PostgresStore) OpenPack(ctx context.Context, playerID, packType string)
 	}
 
 	// Draw cards from the pack's pool
-	// Use a simple deterministic approach: hash playerID + packType + index
+	// Use a simple deterministic approach: hash deckID + packType + index
 	obtained := make([]string, pack.CardCount)
 	for i := 0; i < pack.CardCount; i++ {
-		idx := simpleHash(playerID, packType, i) % len(pack.Pool)
+		idx := simpleHash(deckID, packType, i) % len(pack.Pool)
 		obtained[i] = pack.Pool[idx]
 	}
 
 	// Add cards to collection
 	for _, key := range obtained {
 		_, err = tx.Exec(ctx,
-			`INSERT INTO player_cards (player_id, card_key, count) VALUES ($1, $2, 1)
-			 ON CONFLICT (player_id, card_key) DO UPDATE SET count = player_cards.count + 1`,
-			playerID, key,
+			`UPDATE decks SET collection = jsonb_set(
+				COALESCE(collection, '{}'),
+				'{` + key + `}',
+				COALESCE((collection->>` + key + `)::int, 0) + 1
+			) WHERE id = $1`,
+			deckID,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("add card to collection: %w", err)
@@ -386,30 +459,30 @@ func (s *PostgresStore) OpenPack(ctx context.Context, playerID, packType string)
 
 // simpleHash provides a deterministic hash for pack opening.
 // Not cryptographically secure, but deterministic for testing.
-func simpleHash(playerID, packType string, index int) int {
+func simpleHash(deckID, packType string, index int) int {
 	h := fnv.New64a()
-	_, _ = h.Write([]byte(playerID))
+	_, _ = h.Write([]byte(deckID))
 	_, _ = h.Write([]byte(packType))
 	_, _ = h.Write([]byte(fmt.Sprintf("%d", index)))
 	return int(h.Sum64())
 }
 
-// SellCard sells one copy of a card from the player's collection.
-func (s *PostgresStore) SellCard(ctx context.Context, playerID, cardKey string) (int, error) {
-	// Check player has the card
+// SellCard sells one copy of a card from the deck's collection.
+func (s *PostgresStore) SellCard(ctx context.Context, deckID, cardKey string) (int, error) {
+	// Check deck has the card
 	var count int
 	err := s.pool.QueryRow(ctx,
-		`SELECT count FROM player_cards WHERE player_id = $1 AND card_key = $2`,
-		playerID, cardKey,
+		`SELECT (collection->>$1)::int FROM decks WHERE id = $2`,
+		cardKey, deckID,
 	).Scan(&count)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return 0, fmt.Errorf("player does not have card: %s", cardKey)
+			return 0, fmt.Errorf("deck does not have card: %s", cardKey)
 		}
 		return 0, fmt.Errorf("query card count: %w", err)
 	}
 	if count <= 0 {
-		return 0, fmt.Errorf("player does not have card: %s", cardKey)
+		return 0, fmt.Errorf("deck does not have card: %s", cardKey)
 	}
 
 	// Calculate sell value
@@ -429,13 +502,17 @@ func (s *PostgresStore) SellCard(ctx context.Context, playerID, cardKey string) 
 
 	if count == 1 {
 		_, err = tx.Exec(ctx,
-			`DELETE FROM player_cards WHERE player_id = $1 AND card_key = $2`,
-			playerID, cardKey,
+			`UPDATE decks SET collection = collection - $1 WHERE id = $2`,
+			fmt.Sprintf("{\"%s\"}", cardKey), deckID,
 		)
 	} else {
 		_, err = tx.Exec(ctx,
-			`UPDATE player_cards SET count = count - 1 WHERE player_id = $1 AND card_key = $2`,
-			playerID, cardKey,
+			`UPDATE decks SET collection = jsonb_set(
+				collection,
+				'{` + cardKey + `}',
+				(collection->>` + cardKey + `)::int - 1
+			) WHERE id = $1`,
+			deckID,
 		)
 	}
 	if err != nil {
@@ -443,9 +520,8 @@ func (s *PostgresStore) SellCard(ctx context.Context, playerID, cardKey string) 
 	}
 
 	_, err = tx.Exec(ctx,
-		`INSERT INTO player_currency (player_id, coins) VALUES ($1, $2)
-		 ON CONFLICT (player_id) DO UPDATE SET coins = player_currency.coins + $2`,
-		playerID, sellValue,
+		`UPDATE decks SET coins = coins + $1 WHERE id = $2`,
+		sellValue, deckID,
 	)
 	if err != nil {
 		return 0, fmt.Errorf("add coins: %w", err)

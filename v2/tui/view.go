@@ -62,6 +62,16 @@ func (m *Model) headerView() string {
 	phase := m.g.Phase
 	if phase == "game_over" {
 		phase = fmt.Sprintf("🏆 PLAYER %d WINS", m.g.Winner)
+		// Check if the win was by deck exhaustion
+		for i := len(m.events) - 1; i >= 0; i-- {
+			if m.events[i].Type == "deck_exhausted" {
+				phase = fmt.Sprintf("🏳 PLAYER %d WINS (deck exhausted)", m.g.Winner)
+				break
+			}
+			if m.events[i].Type == "game_over" {
+				break
+			}
+		}
 	}
 	who := "🤖 BOT'S TURN"
 	if m.isTurn(m.me) {
@@ -89,12 +99,12 @@ func phaseStyle(s string) string {
 func (m *Model) boardView() string {
 	enemy := boxStyle.Render(
 		headStyle.Render("👾 ENEMY (P1 · bot)") + "\n" +
-			dimStyle.Render(attackBar(m.g.Player[1].AttackTotal)) + "\n\n" +
+			dimStyle.Render(scoreBar(m.g.Player[1].Score)) + "\n\n" +
 			renderBoard(m.g.Player[1].Board, false),
 	)
 	you := boxStyle.Render(
 		headStyle.Render("🧑 YOU (P0 · phil)") + "\n" +
-			dimStyle.Render(attackBar(m.g.Player[0].AttackTotal)) + "\n\n" +
+			dimStyle.Render(scoreBar(m.g.Player[0].Score)) + "\n\n" +
 			renderBoard(m.g.Player[0].Board, true),
 	)
 	hand := boxStyle.Render(
@@ -106,12 +116,15 @@ func (m *Model) boardView() string {
 	return lipgloss.JoinVertical(lipgloss.Left, enemy, you, hand)
 }
 
-func attackBar(atk int) string {
-	bar := strings.Repeat("█", atk) + strings.Repeat("░", winThreshold-atk)
-	if atk < 0 {
-		bar = strings.Repeat("░", winThreshold)
+func scoreBar(score int) string {
+	if score < 0 {
+		score = 0
 	}
-	return fmt.Sprintf("⚡ %d/%d %s", atk, winThreshold, bar)
+	if score > winThreshold {
+		score = winThreshold
+	}
+	bar := strings.Repeat("█", score) + strings.Repeat("░", winThreshold-score)
+	return fmt.Sprintf("⭐ %d/%d %s", score, winThreshold, bar)
 }
 
 // renderBoard draws a row of compact card chips. selected=true highlights cards
@@ -123,7 +136,7 @@ func renderBoard(cards []Card, selected bool) string {
 	}
 	parts := make([]string, 0, len(cards))
 	for _, c := range cards {
-		label := fmt.Sprintf("%s %s ⚔%d ⌛%d", cardIcon(c.Key), cardName(c.Key), cardAttack(c.Key)+c.TmpAttack, c.Duration)
+		label := fmt.Sprintf("%s %s ⭐%d ⌛%d", cardIcon(c.Key), cardName(c.Key), cardScore(c.Key)+c.TmpScore, c.Duration)
 		s := cardBoard.Render(label)
 		if selected {
 			s = cardBoardSel.Render(label)
@@ -229,6 +242,8 @@ func describeEvent(ev Event) string {
 		return "→ turn " + ev.Detail
 	case "game_over":
 		return "🏆 " + ev.Detail
+	case "deck_exhausted":
+		return "🏳 " + ev.Detail
 	default:
 		return ""
 	}

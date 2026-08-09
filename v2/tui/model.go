@@ -61,8 +61,13 @@ type actionDone struct {
 type tickMsg time.Time
 
 func (m *Model) Init() tea.Cmd {
-	// Create players + a fresh game on launch, then load initial state.
+	// If a game was passed in (-game), attach to it; otherwise create a fresh
+	// one with a human + random bot.
 	return func() tea.Msg {
+		if m.gameID != "" {
+			resp, err := m.c.State(m.gameID)
+			return setupDone{gid: m.gameID, resp: resp, err: err}
+		}
 		me, err := m.c.CreatePlayer("phil", "pw")
 		if err != nil {
 			return setupDone{err: err}
@@ -237,6 +242,8 @@ func (m *Model) addFloaters(events []Event) {
 			text = "→ turn " + ev.Detail
 		case "game_over":
 			text = "🏆 " + ev.Detail
+		case "deck_exhausted":
+			text = "🏳 " + ev.Detail
 		default:
 			continue // shake / attack_update are silent here
 		}

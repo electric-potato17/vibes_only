@@ -40,17 +40,17 @@ type GameState struct {
 type Side struct {
 	Hand        []Card `json:"hand"`
 	Board       []Card `json:"board"`
-	AttackTotal int    `json:"attack_total"`
+	Score       int    `json:"score"`
 	PlaysUsed   int    `json:"plays_used"`
 	MaxPlays    int    `json:"max_plays"`
 }
 
 type Card struct {
-	ID        string `json:"id"`
-	Key       string `json:"key"`
-	Duration  int    `json:"duration"`
-	TmpAttack int    `json:"tmp_attack"`
-	Color     string `json:"color"`
+	ID       string `json:"id"`
+	Key      string `json:"key"`
+	Duration int    `json:"duration"`
+	TmpScore int    `json:"tmp_score"`
+	Color    string `json:"color"`
 }
 
 type Event struct {
@@ -139,8 +139,7 @@ func (c *Client) Action(gameID string, a Action) (*ReplayResp, error) {
 
 type cardDef struct {
 	Name        string   `json:"name"`
-	Attack      int      `json:"attack"`
-	Cost        int      `json:"cost"`
+	Score       int      `json:"score"`
 	Duration    int      `json:"duration"`
 	Effects     []string `json:"effects"`
 	Description string   `json:"description"`
@@ -149,8 +148,8 @@ type cardDef struct {
 var cardData = map[string]cardDef{}
 
 var fallbackCards = map[string]cardDef{
-	"farmer": {Name: "Farmer", Attack: 2, Cost: 4, Duration: 1, Effects: []string{"score"}},
-	"knight": {Name: "Knight", Attack: 3, Cost: 2, Duration: 1},
+	"farmer": {Name: "Farmer", Score: 2, Duration: 1, Effects: []string{"score"}},
+	"knight": {Name: "Knight", Score: 3, Duration: 1},
 }
 
 // cardIcons maps card keys to a small emoji so the TUI is more readable.
@@ -179,9 +178,9 @@ func cardName(key string) string {
 	return key
 }
 
-func cardAttack(key string) int {
+func cardScore(key string) int {
 	if d, ok := cardData[key]; ok {
-		return d.Attack
+		return d.Score
 	}
 	return 0
 }

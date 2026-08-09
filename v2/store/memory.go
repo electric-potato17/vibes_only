@@ -21,12 +21,10 @@ import (
 type MemoryStore struct {
 	mu        sync.Mutex
 	players   map[string]*Player
-	decks     map[string]Deck
+	decks     map[string]*DeckMeta
 	games     map[string]*GameMeta
 	events    map[string][]game.Event
-	cards     map[string]map[string]int // player_id → card_key → count
-	coins     map[string]int            // player_id → coin balance
-	gameLocks sync.Map                  // gameID → *sync.Mutex
+	gameLocks sync.Map                  // gameID -> *sync.Mutex
 	packRNG   *packRNG                  // deterministic RNG for pack opening
 }
 
@@ -34,11 +32,9 @@ type MemoryStore struct {
 func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{
 		players: make(map[string]*Player),
-		decks:   make(map[string]Deck),
+		decks:   make(map[string]*DeckMeta),
 		games:   make(map[string]*GameMeta),
 		events:  make(map[string][]game.Event),
-		cards:   make(map[string]map[string]int),
-		coins:   make(map[string]int),
 		packRNG: newPackRNG(12345), // deterministic seed for pack opening
 	}
 }
@@ -85,40 +81,95 @@ func (s *MemoryStore) GetOrCreatePlayer(ctx context.Context, username, password 
 
 // ─── Decks ────────────────────────────────────────────────────────────────────
 
-func (s *MemoryStore) GetDeck(ctx context.Context, playerID string) (Deck, error) {
+func (s *MemoryStore) CreateDeck(ctx context.Context, playerID, name string) (*DeckMeta, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	d, ok := s.decks[playerID]
+	deck := &DeckMeta{
+		ID:              "d-" + newID(8),
+		PlayerID:        playerID,
+		Name:            name,
+		Cards:           make(Deck),
+		Coins:           0,
+		Collection:      make(map[string]int),
+		MatchmakingElo:  1000,
+		CreatedAt:       "now",
+		UpdatedAt:       "now",
+	}
+	s.decks[deck.ID] = deck
+	return deck, nil
+}
+
+func (s *MemoryStore) GetDeck(ctx context.Context, deckID string) (*DeckMeta, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	d, ok := s.decks[deckID]
 	if !ok {
-		return Deck{}, nil
+		return nil, fmt.Errorf("deck %s not found", deckID)
 	}
 	// Return a copy
-	out := make(Deck, len(d))
-	for k, v := range d {
-		out[k] = v
+	out := *d
+	out.Cards = make(Deck, len(d.Cards))
+	for k, v := range d.Cards {
+		out.Cards[k] = v
+	}
+	out.Collection = make(map[string]int, len(d.Collection))
+	for k, v := range d.Collection {
+		out.Collection[k] = v
+	}
+	return &out, nil
+}
+
+func (s *MemoryStore) GetDecksForPlayer(ctx context.Context, playerID string) ([]*DeckMeta, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var out []*DeckMeta
+	for _, d := range s.decks {
+		if d.PlayerID == playerID {
+			cp := *d
+			cp.Cards = make(Deck, len(d.Cards))
+			for k, v := range d.Cards {
+				cp.Cards[k] = v
+			}
+			cp.Collection = make(map[string]int, len(d.Collection))
+			for k, v := range d.Collection {
+				cp.Collection[k] = v
+			}
+			out = append(out, &cp)
+		}
 	}
 	return out, nil
 }
 
-// SetDeck sets a player's deck for testing purposes.
-func (s *MemoryStore) SetDeck(ctx context.Context, playerID string, deck Deck) error {
+func (s *MemoryStore) SaveDeckCards(ctx context.Context, deckID string, cards Deck) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.decks[playerID] = deck
+
+	d, ok := s.decks[deckID]
+	if !ok {
+		return fmt.Errorf("deck %s not found", deckID)
+	}
+	cp := make(Deck, len(cards))
+	for k, v := range cards {
+		cp[k] = v
+	}
+	d.Cards = cp
 	return nil
 }
 
 // ─── Games ────────────────────────────────────────────────────────────────────
 
-func (s *MemoryStore) CreateGameWithDeck(ctx context.Context, playerIDs [2]string, deckKeys []string) (string, error) {
+func (s *MemoryStore) CreateGameWithDeck(ctx context.Context, deckIDs [2]string, deckKeys []string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	gid := newGameID()
 	s.games[gid] = &GameMeta{
 		ID:        gid,
-		PlayerIDs: playerIDs,
+		DeckIDs:   deckIDs,
+		PlayerIDs: deckIDs, // derive player IDs from deck IDs for convenience
 		DeckKeys:  deckKeys,
 		Status:    "active",
 	}
@@ -151,7 +202,7 @@ func (s *MemoryStore) SetStatus(ctx context.Context, gameID, status string) erro
 	return nil
 }
 
-// ─── Event Log ────────────────────────────────────────────────────────────────
+// ─── Event Log ──────────────────────────────────────────────────────────────────
 
 // AppendEvent assigns the next seq without taking any lock. Concurrent
 // callers must serialize themselves via a higher-level mechanism (e.g.
@@ -255,7 +306,7 @@ func (s *MemoryStore) ApplyAction(
 	// Handle game over side effects
 	if initial.Phase == game.PhaseGameOver {
 		// Note: coin awards and status updates are handled by the API layer
-		// since they need access to player IDs from GameMeta
+		// since they need access to deck IDs from GameMeta
 	}
 
 	return initial, animEvents, nil
@@ -312,49 +363,64 @@ func (s *MemoryStore) WithGameEvents(
 	return fn(events, appendFn)
 }
 
-// ─── Player Cards ────────────────────────────────────────────────────────────
+// ─── Deck Currency ────────────────────────────────────────────────────────────
 
-func (s *MemoryStore) GetPlayerCards(ctx context.Context, playerID string) (map[string]int, error) {
+func (s *MemoryStore) GetDeckCoins(ctx context.Context, deckID string) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	c, ok := s.cards[playerID]
+	d, ok := s.decks[deckID]
 	if !ok {
-		return map[string]int{}, nil
+		return 0, fmt.Errorf("deck %s not found", deckID)
 	}
-	out := make(map[string]int, len(c))
-	for k, v := range c {
+	return d.Coins, nil
+}
+
+func (s *MemoryStore) AwardDeckCoins(ctx context.Context, deckID string, amount int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	d, ok := s.decks[deckID]
+	if !ok {
+		return fmt.Errorf("deck %s not found", deckID)
+	}
+	d.Coins += amount
+	if d.Coins < 0 {
+		d.Coins = 0
+	}
+	return nil
+}
+
+// ─── Deck Collection (owned cards for this deck) ──────────────────────────────
+
+func (s *MemoryStore) GetDeckCollection(ctx context.Context, deckID string) (map[string]int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	d, ok := s.decks[deckID]
+	if !ok {
+		return map[string]int{}, fmt.Errorf("deck %s not found", deckID)
+	}
+	out := make(map[string]int, len(d.Collection))
+	for k, v := range d.Collection {
 		out[k] = v
 	}
 	return out, nil
 }
 
-func (s *MemoryStore) SavePlayerCards(ctx context.Context, playerID string, cards map[string]int) error {
+func (s *MemoryStore) SaveDeckCollection(ctx context.Context, deckID string, cards map[string]int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	d, ok := s.decks[deckID]
+	if !ok {
+		return fmt.Errorf("deck %s not found", deckID)
+	}
 	cp := make(map[string]int, len(cards))
 	for k, v := range cards {
 		cp[k] = v
 	}
-	s.cards[playerID] = cp
-	return nil
-}
-
-// ─── Player Currency ──────────────────────────────────────────────────────────
-
-func (s *MemoryStore) GetCoins(ctx context.Context, playerID string) (int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	return s.coins[playerID], nil
-}
-
-func (s *MemoryStore) AwardCoins(ctx context.Context, playerID string, amount int) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	s.coins[playerID] += amount
+	d.Collection = cp
 	return nil
 }
 
@@ -397,9 +463,9 @@ func (s *MemoryStore) GetPackCatalog(ctx context.Context) ([]PackInfo, error) {
 	return catalog, nil
 }
 
-// OpenPack opens a booster pack for the player.
+// OpenPack opens a booster pack for the deck.
 // Deducts cost from coins, adds random cards from pack's pool to collection.
-func (s *MemoryStore) OpenPack(ctx context.Context, playerID, packType string) ([]string, error) {
+func (s *MemoryStore) OpenPack(ctx context.Context, deckID, packType string) ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -415,14 +481,17 @@ func (s *MemoryStore) OpenPack(ctx context.Context, playerID, packType string) (
 		return nil, fmt.Errorf("unknown pack type: %s", packType)
 	}
 
-	// Check player has enough coins
-	coins := s.coins[playerID]
-	if coins < pack.Cost {
-		return nil, fmt.Errorf("not enough coins: have %d, need %d", coins, pack.Cost)
+	// Check deck has enough coins
+	d, ok := s.decks[deckID]
+	if !ok {
+		return nil, fmt.Errorf("deck %s not found", deckID)
+	}
+	if d.Coins < pack.Cost {
+		return nil, fmt.Errorf("not enough coins: have %d, need %d", d.Coins, pack.Cost)
 	}
 
 	// Deduct coins
-	s.coins[playerID] = coins - pack.Cost
+	d.Coins -= pack.Cost
 
 	// Draw cards from the pack's pool
 	obtained := make([]string, pack.CardCount)
@@ -431,37 +500,41 @@ func (s *MemoryStore) OpenPack(ctx context.Context, playerID, packType string) (
 		obtained[i] = pack.Pool[idx]
 	}
 
-	// Add to player's collection
-	if s.cards[playerID] == nil {
-		s.cards[playerID] = make(map[string]int)
+	// Add to deck's collection
+	if d.Collection == nil {
+		d.Collection = make(map[string]int)
 	}
 	for _, key := range obtained {
-		s.cards[playerID][key]++
+		d.Collection[key]++
 	}
 
 	return obtained, nil
 }
 
-// SellCard sells one copy of a card from the player's collection.
+// SellCard sells one copy of a card from the deck's collection.
 // Returns the coins earned.
-func (s *MemoryStore) SellCard(ctx context.Context, playerID, cardKey string) (int, error) {
+func (s *MemoryStore) SellCard(ctx context.Context, deckID, cardKey string) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	// Check player has the card
-	playerCards := s.cards[playerID]
-	if playerCards == nil {
-		return 0, fmt.Errorf("player has no cards")
+	d, ok := s.decks[deckID]
+	if !ok {
+		return 0, fmt.Errorf("deck %s not found", deckID)
 	}
-	count := playerCards[cardKey]
+
+	// Check deck has the card
+	if d.Collection == nil {
+		return 0, fmt.Errorf("deck has no cards")
+	}
+	count := d.Collection[cardKey]
 	if count <= 0 {
-		return 0, fmt.Errorf("player does not have card: %s", cardKey)
+		return 0, fmt.Errorf("deck does not have card: %s", cardKey)
 	}
 
 	// Remove one copy
-	playerCards[cardKey]--
-	if playerCards[cardKey] == 0 {
-		delete(playerCards, cardKey)
+	d.Collection[cardKey]--
+	if d.Collection[cardKey] == 0 {
+		delete(d.Collection, cardKey)
 	}
 
 	// Calculate sell value (25% of buy price, minimum 1)
@@ -471,7 +544,7 @@ func (s *MemoryStore) SellCard(ctx context.Context, playerID, cardKey string) (i
 	}
 
 	// Add coins
-	s.coins[playerID] += sellValue
+	d.Coins += sellValue
 
 	return sellValue, nil
 }

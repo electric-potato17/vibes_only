@@ -9,32 +9,30 @@ import (
 // CardTemplate is the static definition of a card type.
 // Loaded once from card_data.json. Never modified at runtime.
 type CardTemplate struct {
-	Key         string   `json:"-"`
-	Name        string   `json:"name"`
-	Attack      int      `json:"attack"`
-	Cost        int      `json:"cost"`
-	Duration    int      `json:"duration"`
-	Effects     []string `json:"effects"`
-	Description string   `json:"description"`
+	Key         string `json:"-"`
+	Name        string `json:"name"`
+	Score       int    `json:"score"`
+	Duration    int    `json:"duration"`
+	Description string `json:"description"`
 }
 
 // CardInstance is a specific card in play.
 // References a template and carries mutable runtime state.
 type CardInstance struct {
-	ID        string `json:"id"`
-	Key       string `json:"key"`
-	Duration  int    `json:"duration"`
-	TmpAttack int    `json:"tmp_attack"`
-	Color     string `json:"color"`
+	ID       string `json:"id"`
+	Key      string `json:"key"`
+	Duration int    `json:"duration"`
+	TmpScore int    `json:"tmp_score"`
+	Color    string `json:"color"`
 }
 
-// Attack returns total attack (base + temp).
-func (ci CardInstance) Attack() int {
+// Score returns the card's base score value.
+func (ci CardInstance) Score() int {
 	t := registry[ci.Key]
 	if t == nil {
-		return ci.TmpAttack
+		return ci.TmpScore // reuse field for temp score
 	}
-	return t.Attack + ci.TmpAttack
+	return t.Score + ci.TmpScore
 }
 
 // Name returns the display name.
@@ -46,19 +44,11 @@ func (ci CardInstance) Name() string {
 	return t.Name
 }
 
-// CardEffects returns the template's effect names.
-func (ci CardInstance) CardEffects() []string {
-	t := registry[ci.Key]
-	if t == nil {
-		return nil
-	}
-	return t.Effects
-}
-
-// CardRef is a lightweight reference to a card on the board.
+// CardRef is a lightweight reference to a card on the board or in hand.
 type CardRef struct {
 	Player int
 	Index  int
+	InHand bool // true if referencing hand, false for board
 }
 
 // registry holds all loaded card templates.
@@ -78,12 +68,10 @@ func LoadCards(path string) error {
 	}
 
 	var raw map[string]struct {
-		Name        string   `json:"name"`
-		Attack      int      `json:"attack"`
-		Cost        int      `json:"cost"`
-		Duration    int      `json:"duration"`
-		Effects     []string `json:"effects"`
-		Description string   `json:"description"`
+		Name        string `json:"name"`
+		Score       int    `json:"score"`
+		Duration    int    `json:"duration"`
+		Description string `json:"description"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return fmt.Errorf("parse card data: %w", err)
@@ -93,10 +81,8 @@ func LoadCards(path string) error {
 		registry[key] = &CardTemplate{
 			Key:         key,
 			Name:        tmpl.Name,
-			Attack:      tmpl.Attack,
-			Cost:        tmpl.Cost,
+			Score:       tmpl.Score,
 			Duration:    tmpl.Duration,
-			Effects:     tmpl.Effects,
 			Description: tmpl.Description,
 		}
 	}
@@ -124,4 +110,181 @@ func AllTemplates() map[string]*CardTemplate {
 		out[k] = v
 	}
 	return out
+}
+
+// ─── Card Action Registrations ───────────────────────────────────────
+// Each card's behavior lives next to its template definition.
+
+func init() {
+	RegisterAction("farmer", EventTurnEnd, func(ev Event, gs *GameState, self CardRef) *Action {
+		card := gs.getCard(self)
+		if card == nil || card.Key != "farmer" {
+			return nil
+		}
+		score := card.Score()
+		if score == 0 {
+			return nil
+		}
+		return &Action{
+			Type:    ActionAddScore,
+			Player:  self.Player,
+			Payload: map[string]any{"amount": score},
+		}
+	})
+
+	// red_ally: when ANY card is played, gain 1 score. Chain-trigger test —
+	// the ActionAddScore emits EventScoreGained, which other red_ally copies
+	// can listen to, demonstrating multi-step chain responses.
+	RegisterAction("red_ally", EventBeforeCardPlayed, func(ev Event, gs *GameState, self CardRef) *Action {
+		return &Action{
+			Type:    ActionAddScore,
+			Player:  self.Player,
+			Payload: map[string]any{"amount": 1},
+		}
+	})
+
+	// red_ally_score: when ANY score is gained (including from another
+	// red_ally's chain), gain 1 more. Demonstrates chain depth > 1.
+	RegisterAction("red_ally_score", EventScoreGained, func(ev Event, gs *GameState, self CardRef) *Action {
+		amount := payloadInt(ev.Payload, "amount")
+		if amount <= 0 {
+			return nil
+		}
+		return &Action{
+			Type:    ActionAddScore,
+			Player:  self.Player,
+			Payload: map[string]any{"amount": 1},
+		}
+	})
+
+	// salvager: when any card is discarded, draw one. Validates EventBeforeDiscard
+	// fires and that the draw itself chains (other cards can listen to EventDrawGained).
+	RegisterAction("salvager", EventBeforeDiscard, func(ev Event, gs *GameState, self CardRef) *Action {
+		return &Action{
+			Type:    ActionDrawCard,
+			Player:  self.Player,
+			Payload: map[string]any{"amount": 1},
+		}
+	})
+
+	// Witness cards — pure validation listeners. They prove that each event
+	// type fires end-to-end. They emit no action; the engine still processes
+	// them (returns nil from GetAction) but produces no chain effects.
+
+	// end_turn_witness: triggered on EventTurnEnd, no action.
+	RegisterAction("end_turn_witness", EventTurnEnd, func(ev Event, gs *GameState, self CardRef) *Action {
+		return nil
+	})
+
+	// discard_witness: triggered on EventBeforeDiscard, no action.
+	RegisterAction("discard_witness", EventBeforeDiscard, func(ev Event, gs *GameState, self CardRef) *Action {
+		return nil
+	})
+
+	// draw_witness: triggered on EventCardDrawn, no action.
+	RegisterAction("draw_witness", EventCardDrawn, func(ev Event, gs *GameState, self CardRef) *Action {
+		return nil
+	})
+
+	// ─── Test Cards ───────────────────────────────────────────────────────────
+	// These cards exercise specific mechanics for testing.
+
+	// test_chain_starter: when played, gains 2 score (triggering chain).
+	RegisterAction("test_chain_starter", EventBeforeCardPlayed, func(ev Event, gs *GameState, self CardRef) *Action {
+		return &Action{
+			Type:    ActionAddScore,
+			Player:  self.Player,
+			Payload: map[string]any{"amount": 2},
+		}
+	})
+
+	// test_chain_reactor: when any score is gained, deal 1 damage to opponent.
+	RegisterAction("test_chain_reactor", EventScoreGained, func(ev Event, gs *GameState, self CardRef) *Action {
+		amount := payloadInt(ev.Payload, "amount")
+		if amount <= 0 {
+			return nil
+		}
+		// Damage opponent by adding score to self (simulating damage)
+		return &Action{
+			Type:    ActionAddScore,
+			Player:  1 - self.Player, // opponent
+			Payload: map[string]any{"amount": 1},
+		}
+	})
+
+	// test_draw_on_discard: when any card is discarded, draw 2 cards.
+	RegisterAction("test_draw_on_discard", EventBeforeDiscard, func(ev Event, gs *GameState, self CardRef) *Action {
+		return &Action{
+			Type:    ActionDrawCard,
+			Player:  self.Player,
+			Payload: map[string]any{"amount": 2},
+		}
+	})
+
+	// test_board_scorer: at turn end, gains score equal to cards on your board.
+	RegisterAction("test_board_scorer", EventTurnEnd, func(ev Event, gs *GameState, self CardRef) *Action {
+		card := gs.getCard(self)
+		if card == nil || card.Key != "test_board_scorer" {
+			return nil
+		}
+		boardCount := len(gs.Player[self.Player].Board)
+		if boardCount == 0 {
+			return nil
+		}
+		return &Action{
+			Type:    ActionAddScore,
+			Player:  self.Player,
+			Payload: map[string]any{"amount": boardCount},
+		}
+	})
+
+	// test_hand_scorer: at turn end, gains score equal to cards in your hand.
+	RegisterAction("test_hand_scorer", EventTurnEnd, func(ev Event, gs *GameState, self CardRef) *Action {
+		card := gs.getCard(self)
+		if card == nil || card.Key != "test_hand_scorer" {
+			return nil
+		}
+		handCount := len(gs.Player[self.Player].Hand)
+		if handCount == 0 {
+			return nil
+		}
+		return &Action{
+			Type:    ActionAddScore,
+			Player:  self.Player,
+			Payload: map[string]any{"amount": handCount},
+		}
+	})
+
+	// test_explosive: when played, discards a random card from hand.
+	RegisterAction("test_explosive", EventBeforeCardPlayed, func(ev Event, gs *GameState, self CardRef) *Action {
+		// Check if this is the explosive being played
+		card := gs.getCard(self)
+		if card == nil || card.Key != "test_explosive" {
+			return nil
+		}
+		// Note: we can't directly discard from here, but the card play itself
+		// removes the card from hand. For a "discard another" effect,
+		// we'd need a new action type. For now, this just scores.
+		return &Action{
+			Type:    ActionAddScore,
+			Player:  self.Player,
+			Payload: map[string]any{"amount": 3},
+		}
+	})
+
+	// test_sacrifice: when played, destroy a friendly card on board to gain 3 score.
+	RegisterAction("test_sacrifice", EventBeforeCardPlayed, func(ev Event, gs *GameState, self CardRef) *Action {
+		// Check if this is the sacrifice being played
+		card := gs.getCard(self)
+		if card == nil || card.Key != "test_sacrifice" {
+			return nil
+		}
+		// Note: destroying another card on board requires a new action type.
+		// For now, this just scores.
+		return &Action{
+			Type:    ActionAddScore,
+			Player:  self.Player,
+			Payload: map[string]any{"amount": 3},
+		}
+	})
 }
