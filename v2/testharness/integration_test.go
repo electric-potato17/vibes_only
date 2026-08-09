@@ -1010,3 +1010,267 @@ func TestMilestone4_FourPlayerStaticMatchmaking(t *testing.T) {
 
 	t.Logf("Milestone 4 complete: 4 players, %d seasons, %d games, static matchmaking, all deterministic ✓", numSeasons, len(gameRecords))
 }
+
+// TestMilestone5_NPlayersDynamicMatchmaking tests the milestone 5 flow:
+// 1. Create N players (configurable), each with their own deck
+// 2. Dynamic pairing: randomly pair available players for games
+// 3. After each game: winner gets 5 coins, loser gets 3 coins
+// 4. Both players open a basic pack, update their decks
+// 5. Run many games to simulate a dynamic pool of players
+// 6. All games are deterministically replayable
+func TestMilestone5_NPlayersDynamicMatchmaking(t *testing.T) {
+	const numPlayers = 6
+	const numGames = 20 // Total games to play
+
+	s := store.NewMemoryStore()
+	server := api.NewServer(s)
+	ts := httptest.NewServer(server)
+	defer ts.Close()
+
+	ctx := context.Background()
+
+	// Create N players
+	players := make([]*store.Player, numPlayers)
+	decks := make([]*store.DeckMeta, numPlayers)
+	collections := make([]map[string]int, numPlayers)
+
+	for i := 0; i < numPlayers; i++ {
+		name := fmt.Sprintf("p%d", i+1)
+		p, err := s.GetOrCreatePlayer(ctx, "milestone5_"+name, "pass")
+		if err != nil {
+			t.Fatalf("create player %s: %v", name, err)
+		}
+		players[i] = p
+
+		d, err := s.CreateDeck(ctx, p.ID, "Deck "+name)
+		if err != nil {
+			t.Fatalf("create deck %s: %v", name, err)
+		}
+		decks[i] = d
+
+		// Initial deck: 10 farmer, 10 knight each
+		initialDeck := store.Deck{"farmer": 10, "knight": 10}
+		err = s.SaveDeckCards(ctx, d.ID, initialDeck)
+		if err != nil {
+			t.Fatalf("save deck cards %s: %v", name, err)
+		}
+
+		collections[i] = map[string]int{"farmer": 10, "knight": 10}
+
+		// Give starting coins for packs
+		err = s.AwardDeckCoins(ctx, d.ID, 500)
+		if err != nil {
+			t.Fatalf("award starting coins %s: %v", name, err)
+		}
+	}
+
+	runner := NewGameRunner(ts.URL)
+
+	// Track all games for replay verification
+	type GameRecord struct {
+		gid           string
+		seed          int64
+		combinedDeck  []string
+		result        *GameResult
+		events        []game.Event
+		playerIndices [2]int
+	}
+	gameRecords := make([]GameRecord, 0, numGames)
+
+	// Simple RNG for dynamic pairing (separate from game RNG)
+	pairRNG := newXorShift64(999999)
+
+	for gameNum := 1; gameNum <= numGames; gameNum++ {
+		t.Logf("===== GAME %d =====", gameNum)
+
+		// Dynamic pairing: pick 2 random distinct players
+		// Shuffle indices and take first 2
+		indices := make([]int, numPlayers)
+		for i := 0; i < numPlayers; i++ {
+			indices[i] = i
+		}
+		// Fisher-Yates shuffle using pairRNG
+		for i := numPlayers - 1; i > 0; i-- {
+			j := pairRNG.intn(i + 1)
+			indices[i], indices[j] = indices[j], indices[i]
+		}
+		p1, p2 := indices[0], indices[1]
+
+		t.Logf("Game %d: p%d vs p%d", gameNum, p1+1, p2+1)
+
+		// Build combined deck from current collections
+		var combinedDeck []string
+		for k, v := range collections[p1] {
+			for x := 0; x < v; x++ {
+				combinedDeck = append(combinedDeck, k)
+			}
+		}
+		for k, v := range collections[p2] {
+			for x := 0; x < v; x++ {
+				combinedDeck = append(combinedDeck, k)
+			}
+		}
+
+		// Update actual game decks in store
+		deck1 := store.Deck{}
+		for k, v := range collections[p1] {
+			if v > 0 {
+				deck1[k] = v
+			}
+		}
+		deck2 := store.Deck{}
+		for k, v := range collections[p2] {
+			if v > 0 {
+				deck2[k] = v
+			}
+		}
+		err := s.SaveDeckCards(ctx, decks[p1].ID, deck1)
+		if err != nil {
+			t.Fatalf("save deck cards p%d game %d: %v", p1, gameNum, err)
+		}
+		err = s.SaveDeckCards(ctx, decks[p2].ID, deck2)
+		if err != nil {
+			t.Fatalf("save deck cards p%d game %d: %v", p2, gameNum, err)
+		}
+
+		// Create game
+		gid, err := s.CreateGameWithDeck(ctx, [2]string{decks[p1].ID, decks[p2].ID}, combinedDeck)
+		if err != nil {
+			t.Fatalf("create game %d: %v", gameNum, err)
+		}
+
+		seed := game.SeedFromString(gid)
+		startEvent := game.Event{
+			Seq: 0, Type: game.EventGameStart, Player: -1,
+			Detail: fmt.Sprintf("game %d", gameNum),
+			Payload: map[string]any{"shuffle_seed": fmt.Sprintf("%d", seed)},
+		}
+		if err := s.AppendEvent(ctx, gid, startEvent); err != nil {
+			t.Fatalf("append start event game %d: %v", gameNum, err)
+		}
+
+		// Run game
+		prov0 := NewStubProvider(uint64(50000 + gameNum*10 + p1))
+		prov1 := NewStubProvider(uint64(60000 + gameNum*10 + p2))
+
+		result, err := runner.Run(ctx, gid, prov0, prov1, nil)
+		if err != nil || result.Error != nil {
+			t.Fatalf("game %d failed: %v / %v", gameNum, err, result.Error)
+		}
+
+		t.Logf("Game %d: winner=p%d, turns=%d, scores=[%d,%d]",
+			gameNum, []int{p1, p2}[result.Winner]+1, result.Turns,
+			result.FinalScores[0], result.FinalScores[1])
+
+		// Verify deterministic replay
+		events, err := s.GetEvents(ctx, gid)
+		if err != nil {
+			t.Fatalf("get events game %d: %v", gameNum, err)
+		}
+		replayState := game.NewGameWithDeck(combinedDeck, seed)
+		game.ProcessAll(replayState, events)
+		if replayState.Phase != game.PhaseGameOver {
+			t.Errorf("game %d replay: expected game_over, got %s", gameNum, replayState.Phase)
+		}
+		if replayState.Winner != result.Winner {
+			t.Errorf("game %d replay: winner mismatch: %d vs %d", gameNum, replayState.Winner, result.Winner)
+		}
+		if replayState.Player[0].Score != result.FinalScores[0] || replayState.Player[1].Score != result.FinalScores[1] {
+			t.Errorf("game %d replay: scores mismatch: [%d,%d] vs [%d,%d]",
+				gameNum,
+				replayState.Player[0].Score, replayState.Player[1].Score,
+				result.FinalScores[0], result.FinalScores[1])
+		}
+		t.Logf("Game %d replay verified: deterministic ✓", gameNum)
+
+		// Store for later verification
+		gameRecords = append(gameRecords, GameRecord{
+			gid:           gid,
+			seed:          seed,
+			combinedDeck:  combinedDeck,
+			result:        result,
+			events:        events,
+			playerIndices: [2]int{p1, p2},
+		})
+
+		// ===== SHOP PHASE =====
+		winnerIdx := []int{p1, p2}[result.Winner]
+		loserIdx := []int{p1, p2}[1-result.Winner]
+
+		err = s.AwardDeckCoins(ctx, decks[winnerIdx].ID, 5)
+		if err != nil {
+			t.Fatalf("award winner coins game %d: %v", gameNum, err)
+		}
+		err = s.AwardDeckCoins(ctx, decks[loserIdx].ID, 3)
+		if err != nil {
+			t.Fatalf("award loser coins game %d: %v", gameNum, err)
+		}
+
+		// Both players open a basic pack
+		packCardsWinner, err := s.OpenPack(ctx, decks[winnerIdx].ID, "basic")
+		if err != nil {
+			t.Fatalf("open pack winner game %d: %v", gameNum, err)
+		}
+		packCardsLoser, err := s.OpenPack(ctx, decks[loserIdx].ID, "basic")
+		if err != nil {
+			t.Fatalf("open pack loser game %d: %v", gameNum, err)
+		}
+		t.Logf("Game %d shop: p%d got %v, p%d got %v", gameNum, winnerIdx+1, packCardsWinner, loserIdx+1, packCardsLoser)
+
+		// Add pack cards to collections
+		for _, c := range packCardsWinner {
+			collections[winnerIdx][c]++
+		}
+		for _, c := range packCardsLoser {
+			collections[loserIdx][c]++
+		}
+
+		// Save updated collections
+		err = s.SaveDeckCollection(ctx, decks[winnerIdx].ID, collections[winnerIdx])
+		if err != nil {
+			t.Fatalf("save collection winner game %d: %v", gameNum, err)
+		}
+		err = s.SaveDeckCollection(ctx, decks[loserIdx].ID, collections[loserIdx])
+		if err != nil {
+			t.Fatalf("save collection loser game %d: %v", gameNum, err)
+		}
+	}
+
+	// Verify all games are still replayable after all games complete
+	t.Log("===== FINAL REPLAY VERIFICATION =====")
+	for idx, rec := range gameRecords {
+		replayState := game.NewGameWithDeck(rec.combinedDeck, rec.seed)
+		game.ProcessAll(replayState, rec.events)
+		if replayState.Phase != game.PhaseGameOver {
+			t.Errorf("final replay game %d: expected game_over, got %s", idx, replayState.Phase)
+		}
+		if replayState.Winner != rec.result.Winner {
+			t.Errorf("final replay game %d: winner mismatch: %d vs %d", idx, replayState.Winner, rec.result.Winner)
+		}
+		if replayState.Player[0].Score != rec.result.FinalScores[0] || replayState.Player[1].Score != rec.result.FinalScores[1] {
+			t.Errorf("final replay game %d: scores mismatch: [%d,%d] vs [%d,%d]",
+				idx,
+				replayState.Player[0].Score, replayState.Player[1].Score,
+				rec.result.FinalScores[0], rec.result.FinalScores[1])
+		}
+		t.Logf("Game %d final replay verified: deterministic ✓", idx+1)
+	}
+
+	// Log final deck states
+	t.Log("===== FINAL DECK STATES =====")
+	for i := 0; i < numPlayers; i++ {
+		deck := store.Deck{}
+		for k, v := range collections[i] {
+			if v > 0 {
+				deck[k] = v
+			}
+		}
+		totalCards := 0
+		for _, v := range deck {
+			totalCards += v
+		}
+		t.Logf("Player p%d (%s): %d total cards, deck=%v", i+1, decks[i].ID, totalCards, deck)
+	}
+
+	t.Logf("Milestone 5 complete: %d players, %d games, dynamic matchmaking, all deterministic ✓", numPlayers, numGames)
+}
