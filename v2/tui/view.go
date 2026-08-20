@@ -452,37 +452,36 @@ func describeEvent(ev Event) string {
 // ── Help bar ─────────────────────────────────────────────────────────────────
 
 func (m *Model) helpView() string {
+	// Common suffix for any hand-focused state.
+	var base []string
+	if m.isTurn(m.me) && m.g.Phase != "game_over" {
+		base = []string{"enter play"}
+	}
+	base = append(base, "i details", "tab browse", "q quit")
+
 	switch m.focus {
 	case handFocus:
-		if m.g.Phase == "game_over" {
+		if m.g.Phase == "game_over" || !m.isTurn(m.me) {
 			return dimStyle.Render("←→ move   tab browse   q quit")
 		}
-		if !m.isTurn(m.me) {
-			return dimStyle.Render("←→ move   s select   i details   tab browse   q quit")
-		}
-		// Your turn — show only relevant keys based on selection state.
+		// Your turn — show only relevant keys based on selection count.
 		n := len(m.sel)
 		var parts []string
 		if n == 0 {
-			parts = []string{"space select", "1-5 pick", "i details", "tab browse", "q quit"}
+			parts = []string{"space select", "1-5 pick", "esc clear"}
 		} else {
 			parts = []string{"space unselect"}
 			if n == 1 {
 				parts = append(parts, "h/l shift")
-			}
-			if n == 2 {
+			} else if n == 2 {
 				parts = append(parts, "x swap")
 			}
 			parts = append(parts, "enter play", "esc clear")
-			if n <= 1 && m.g.Phase != "game_over" {
-				parts = append(parts, "e end")
-			}
-			parts = append(parts, "i details", "tab browse", "q quit")
 		}
 		if n <= 1 && m.g.Phase != "game_over" {
 			parts = append(parts, "e end")
 		}
-		parts = append(parts, "i details", "tab browse", "q quit")
+		parts = append(parts, base...)
 		return dimStyle.Render(strings.Join(parts, "  "))
 	case logFocus:
 		return dimStyle.Render("↑↓ scroll   ← back   tab cycle   q quit")

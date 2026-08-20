@@ -24,7 +24,6 @@ type Model struct {
 	bot      int // bot is always player 1
 	spectate bool // true when attaching to an existing game: auto-play both sides
 
-	seq       int
 	events    []Event // full event log this session
 	floaters  []Floater
 	lastScore [2]int // last seen score per player, for scoring delta floaters
@@ -150,13 +149,30 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.applyResp(msg.resp)
 
 	case tea.KeyMsg:
+		k := msg.String()
 		// Global: quit always wins.
-		switch msg.String() {
-		case "ctrl+c", "q":
+		if k == "ctrl+c" || k == "q" {
 			return m, tea.Quit
 		}
-		// tab cycles focus hand -> log -> info -> hand; esc drops back to hand.
-		if k := msg.String(); k == "tab" {
+		// Arrows + h/l always navigate the hand caret (return focus to hand first).
+		if k == "left" || k == "right" || k == "h" || k == "l" {
+			m.focus = handFocus
+			if len(m.hand()) == 0 {
+				return m, nil
+			}
+			dir := -1
+			if k == "right" || k == "l" {
+				dir = +1
+			}
+			if len(m.sel) == 1 {
+				m.moveCard(dir) // h/l shifts the selected card, caret stays put
+			} else {
+				m.moveSel(dir) // plain caret navigation
+			}
+			return m, nil
+		}
+		// tab cycles focus; esc/backspace drop to hand + clear selection.
+		if k == "tab" {
 			m.focus = panel((int(m.focus) + 1) % 3)
 			if m.focus == infoFocus {
 				m.infoScroll = 0
@@ -165,15 +181,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
-		if msg.String() == "esc" || msg.String() == "backspace" {
+		if k == "esc" || k == "backspace" {
 			m.focus = handFocus
 			m.infoScroll = 0
 			m.sel = m.sel[:0]
 			m.caret = 0
 			return m, nil
 		}
-		// `i` jumps straight into the card-description preview (convenience).
-		if msg.String() == "i" && len(m.hand()) > 0 && m.focus != infoFocus {
+		// `i` jumps to the card-description preview.
+		if k == "i" && len(m.hand()) > 0 && m.focus != infoFocus {
 			m.focus = infoFocus
 			m.infoScroll = 0
 			return m, nil
@@ -181,43 +197,26 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		switch m.focus {
 		case handFocus:
-			switch msg.String() {
-			case "left", "h":
-				// Only active when exactly one card is selected (shifts it left).
-				if len(m.sel) == 1 {
-					m.moveCard(-1)
-				}
-			case "right", "l":
-				// Only active when exactly one card is selected (shifts it right).
-				if len(m.sel) == 1 {
-					m.moveCard(+1)
-				}
+			switch k {
 			case " ":
-				// Toggle selection of the card under the caret.
 				m.toggleSel(m.caret)
 			case "enter":
-				// Play whatever is selected (1-5 cards).
 				if m.isTurn(m.me) && m.validSel() && m.g.Phase != "game_over" {
 					idx := make([]int, len(m.sel))
 					copy(idx, m.sel)
 					cmds = append(cmds, m.playMultiCmd(idx))
 				}
 			case "e":
-				// End turn only allowed when not mid-reorder.
 				if m.isTurn(m.me) && len(m.sel) <= 1 && m.g.Phase != "game_over" {
 					cmds = append(cmds, m.endTurnCmd())
 				}
-			case "esc", "c":
-				m.sel = m.sel[:0]
-				m.caret = 0
 			case "x":
-				// Swap two selected cards (hand reorder mode).
 				if len(m.sel) == 2 {
 					m.swapCards()
 				}
 			default:
-				if len(msg.String()) == 1 && msg.String() >= "1" && msg.String() <= "9" {
-					n := int(msg.String()[0] - '0')
+				if len(k) == 1 && k >= "1" && k <= "9" {
+					n := int(k[0] - '0')
 					if n-1 < len(m.hand()) {
 						m.toggleSel(n - 1)
 						m.caret = n - 1
@@ -225,26 +224,22 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 		case logFocus:
-			switch msg.String() {
+			switch k {
 			case "up", "k":
 				m.scrollLog(-1)
 			case "down", "j":
 				m.scrollLog(1)
-			case "left", "h":
-				m.focus = handFocus
 			}
 		case infoFocus:
-			switch msg.String() {
+			switch k {
 			case "up", "k":
 				m.scrollInfo(-1)
 			case "down", "j":
-				m.scrollInfo(+1)
-			case "left", "h":
-				m.focus = handFocus
+				m.scrollInfo(1)
 			}
 		}
-	}
 
+	}
 	return m, tea.Batch(cmds...)
 }
 
@@ -375,7 +370,6 @@ func (m *Model) applyResp(resp *ReplayResp) {
 	// reach the log / floaters.
 	evs := dedupEvents(resp.Events)
 	m.g = resp.State
-	m.seq = resp.Seq
 	m.events = append(m.events, evs...)
 	m.lastScore = m.addFloaters(evs, oldScores)
 	m.sel = m.sel[:0]
@@ -501,7 +495,9 @@ func (m *Model) toggleSel(idx int) {
 	}
 }
 
-// moveCard shifts the single selected card left/right (used when len(sel)==1).
+// moveCard swaps the single selected card with its neighbor (used when len(sel)==1).
+// The selection follows the card to its new position; the caret stays put so
+// repeated h/l presses adjust the same card without chasing it.
 func (m *Model) moveCard(d int) {
 	if len(m.sel) != 1 {
 		return
@@ -514,7 +510,6 @@ func (m *Model) moveCard(d int) {
 	dst := mod(src+d, n)
 	m.swapHandPositions(src, dst)
 	m.sel = []int{dst}
-	m.caret = dst
 }
 
 // swapCards swaps the two selected cards' positions (used when len(sel)==2).
