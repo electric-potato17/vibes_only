@@ -455,7 +455,7 @@ func (m *Model) helpView() string {
 	switch m.focus {
 	case handFocus:
 		if m.isTurn(m.me) && m.g.Phase != "game_over" {
-			return dimStyle.Render("←→ / 1-9 select   enter play   e end turn   i details   tab cycle   q quit")
+			return dimStyle.Render("←→ move caret   1-9 or s toggle select   enter play   g/G shift left/right   S swap   e end turn   c clear   i details   tab cycle   q quit")
 		}
 		if m.g.Phase == "game_over" {
 			return dimStyle.Render("game over — tab to browse   q to quit")

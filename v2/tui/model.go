@@ -211,10 +211,21 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.moveCard(+1)
 				}
 			case "s":
-				// Single → move right (no-op at end); two → swap.
+				// Select / toggle the card under the caret.
+				m.toggleSel(m.caret)
+			case "g":
+				// Move single selected card one slot left (swap with neighbor).
+				if len(m.sel) == 1 {
+					m.moveCard(-1)
+				}
+			case "G":
+				// Move single selected card one slot right (swap with neighbor).
 				if len(m.sel) == 1 {
 					m.moveCard(+1)
-				} else if len(m.sel) == 2 {
+				}
+			case "S":
+				// Swap two selected cards (hand reorder mode).
+				if len(m.sel) == 2 {
 					m.swapCards()
 				}
 			default:
