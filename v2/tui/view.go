@@ -461,21 +461,23 @@ func (m *Model) helpView() string {
 			return dimStyle.Render("←→ move   s select   i details   tab browse   q quit")
 		}
 		// Your turn — show only relevant keys based on selection state.
-		parts := []string{"←→ move"}
 		n := len(m.sel)
+		var parts []string
 		if n == 0 {
-			parts = append(parts, "space select")
+			parts = []string{"space select", "1-5 pick", "i details", "tab browse", "q quit"}
 		} else {
-			parts = append(parts, "space unselect")
+			parts = []string{"space unselect"}
 			if n == 1 {
 				parts = append(parts, "h/l shift")
 			}
 			if n == 2 {
 				parts = append(parts, "x swap")
 			}
-			if n >= 1 {
-				parts = append(parts, "enter play", "esc clear")
+			parts = append(parts, "enter play", "esc clear")
+			if n <= 1 && m.g.Phase != "game_over" {
+				parts = append(parts, "e end")
 			}
+			parts = append(parts, "i details", "tab browse", "q quit")
 		}
 		if n <= 1 && m.g.Phase != "game_over" {
 			parts = append(parts, "e end")

@@ -183,18 +183,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case handFocus:
 			switch msg.String() {
 			case "left", "h":
-				// With a single card selected: shift it left in hand.
-				// Otherwise: move the caret left.
+				// Only active when exactly one card is selected (shifts it left).
 				if len(m.sel) == 1 {
 					m.moveCard(-1)
-				} else {
-					m.moveSel(-1)
 				}
 			case "right", "l":
+				// Only active when exactly one card is selected (shifts it right).
 				if len(m.sel) == 1 {
 					m.moveCard(+1)
-				} else {
-					m.moveSel(+1)
 				}
 			case " ":
 				// Toggle selection of the card under the caret.
