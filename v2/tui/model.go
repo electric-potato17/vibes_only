@@ -29,7 +29,7 @@ type Model struct {
 	floaters  []Floater
 	lastScore [2]int // last seen score per player, for scoring delta floaters
 
-	sel     []int // selected hand indices (sorted, deduped); 1–5 playable
+	sel     []int // selected hand indices (sorted, deduped); 1-5 playable
 	caret   int // card index the ▲ cursor sits under (navigation + single-select anchor)
 	botBusy bool
 	ticks   int // advances floater aging at half the game tick (see ageFloaters)
@@ -37,7 +37,7 @@ type Model struct {
 
 	// focus selects which panel owns the keyboard: the hand (default), the
 	// event log, or the card-description info box. Only the focused panel
-	// reacts to ↑/↓ (scrolling hand selection vs log/info scrollback).
+	// reacts to arrow keys (scrolling hand selection vs log/info scrollback).
 	focus      panel
 	infoScroll int // description scroll offset inside the info box
 	logScroll  int // log scrollback offset (0 = newest lines pinned to bottom)
@@ -65,15 +65,15 @@ type Floater struct {
 }
 
 const (
-	tickInterval   = 100 * time.Millisecond
-	floaterMaxAge  = 4   // age steps (0..3); rise cadence halved in ageFloaters → 50% slower + a row taller
-	maxFloaters    = 6
-	maxLogLines    = 10
-	winThreshold   = 20
-	maxHandPlay    = 5  // server caps play_hand at 5 cards
+	tickInterval  = 100 * time.Millisecond
+	floaterMaxAge = 4   // age steps (0..3); rise cadence halved in ageFloaters → 50% slower + a row taller
+	maxFloaters   = 6
+	maxLogLines   = 10
+	winThreshold  = 20
+	maxHandPlay   = 5 // server caps play_hand at 5 cards
 )
 
-// ── Messages ─────────────────────────────────────────────────────────────────
+// ── Messages ───────────────────────────────────────────────────────────────────
 
 type setupDone struct {
 	gid  string
@@ -155,7 +155,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "ctrl+c", "q":
 			return m, tea.Quit
 		}
-		// tab cycles focus hand → log → info → hand; esc drops back to hand.
+		// tab cycles focus hand -> log -> info -> hand; esc drops back to hand.
 		if k := msg.String(); k == "tab" {
 			m.focus = panel((int(m.focus) + 1) % 3)
 			if m.focus == infoFocus {
@@ -168,6 +168,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.String() == "esc" || msg.String() == "backspace" {
 			m.focus = handFocus
 			m.infoScroll = 0
+			m.sel = m.sel[:0]
+			m.caret = 0
 			return m, nil
 		}
 		// `i` jumps straight into the card-description preview (convenience).
@@ -181,12 +183,23 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case handFocus:
 			switch msg.String() {
 			case "left", "h":
-				m.moveSel(-1)
+				// With a single card selected: shift it left in hand.
+				// Otherwise: move the caret left.
+				if len(m.sel) == 1 {
+					m.moveCard(-1)
+				} else {
+					m.moveSel(-1)
+				}
 			case "right", "l":
-				m.moveSel(+1)
+				if len(m.sel) == 1 {
+					m.moveCard(+1)
+				} else {
+					m.moveSel(+1)
+				}
 			case "enter", " ":
-				// Play whatever is selected (1–5 cards). Works the same
-				// regardless of whether you also have move/swap mode active.
+				// Play whatever is selected (1-5 cards). Works the same
+				// regardless of whether you also have a single card selected
+				// or have reordered it just before playing.
 				if m.isTurn(m.me) && m.validSel() && m.g.Phase != "game_over" {
 					idx := make([]int, len(m.sel))
 					copy(idx, m.sel)
@@ -200,30 +213,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case "esc", "c":
 				m.sel = m.sel[:0]
 				m.caret = 0
-			case "m":
-				// Move single selected card one slot left.
-				if len(m.sel) == 1 {
-					m.moveCard(-1)
-				}
-			case "M":
-				// Move single selected card one slot right.
-				if len(m.sel) == 1 {
-					m.moveCard(+1)
-				}
 			case "s":
 				// Select / toggle the card under the caret.
 				m.toggleSel(m.caret)
-			case "g":
-				// Move single selected card one slot left (swap with neighbor).
-				if len(m.sel) == 1 {
-					m.moveCard(-1)
-				}
-			case "G":
-				// Move single selected card one slot right (swap with neighbor).
-				if len(m.sel) == 1 {
-					m.moveCard(+1)
-				}
-			case "S":
+			case "x":
 				// Swap two selected cards (hand reorder mode).
 				if len(m.sel) == 2 {
 					m.swapCards()
@@ -261,7 +254,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(cmds...)
 }
 
-// ── Turn logic ───────────────────────────────────────────────────────────────
+// ── Turn logic ─────────────────────────────────────────────────────────────────
 // The engine tracks the active player directly in CurrentTurn (0 or 1). The
 // old "(Turn-1)%2" heuristic is no longer needed now the server exposes it.
 
@@ -310,7 +303,7 @@ func isSuppressedBotErr(err error) bool {
 		strings.Contains(s, "game is over")
 }
 
-// ── Actions ──────────────────────────────────────────────────────────────────
+// ── Actions ────────────────────────────────────────────────────────────────────
 
 // playMultiCmd sends the current selection as hand_indices. Server caps at 5.
 func (m *Model) playMultiCmd(indices []int) tea.Cmd {
@@ -370,7 +363,7 @@ func (m *Model) autoMove(player int) tea.Cmd {
 	}
 }
 
-// ── State handling ───────────────────────────────────────────────────────────
+// ── State handling ─────────────────────────────────────────────────────────────
 
 func (m *Model) applyResp(resp *ReplayResp) {
 	if resp == nil || resp.State == nil {
@@ -479,7 +472,7 @@ func (m *Model) ageFloaters() {
 	m.floaters = kept
 }
 
-// ── Helpers ──────────────────────────────────────────────────────────────────
+// ── Helpers ────────────────────────────────────────────────────────────────────
 
 func (m *Model) hand() []Card {
 	if m.g == nil {
@@ -496,7 +489,7 @@ func (m *Model) moveSel(d int) {
 	}
 	m.caret = mod(m.caret+d, n)
 	// Single selection tracks the caret; multi-selection moves the caret only.
-	if len(m.sel) <= 1 {
+	if len(m.sel) == 0 {
 		m.sel = []int{m.caret}
 	}
 }
