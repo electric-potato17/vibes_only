@@ -196,10 +196,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				} else {
 					m.moveSel(+1)
 				}
-			case "enter", " ":
-				// Play whatever is selected (1-5 cards). Works the same
-				// regardless of whether you also have a single card selected
-				// or have reordered it just before playing.
+			case " ":
+				// Toggle selection of the card under the caret.
+				m.toggleSel(m.caret)
+			case "enter":
+				// Play whatever is selected (1-5 cards).
 				if m.isTurn(m.me) && m.validSel() && m.g.Phase != "game_over" {
 					idx := make([]int, len(m.sel))
 					copy(idx, m.sel)
@@ -213,9 +214,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case "esc", "c":
 				m.sel = m.sel[:0]
 				m.caret = 0
-			case "s":
-				// Select / toggle the card under the caret.
-				m.toggleSel(m.caret)
 			case "x":
 				// Swap two selected cards (hand reorder mode).
 				if len(m.sel) == 2 {
@@ -488,10 +486,6 @@ func (m *Model) moveSel(d int) {
 		return
 	}
 	m.caret = mod(m.caret+d, n)
-	// Single selection tracks the caret; multi-selection moves the caret only.
-	if len(m.sel) == 0 {
-		m.sel = []int{m.caret}
-	}
 }
 
 // toggleSel adds/removes idx from the selection (no duplicates; capped at 5).

@@ -454,17 +454,38 @@ func describeEvent(ev Event) string {
 func (m *Model) helpView() string {
 	switch m.focus {
 	case handFocus:
-		if m.isTurn(m.me) && m.g.Phase != "game_over" {
-			return dimStyle.Render("←→/h,l move caret (or shift card if 1 sel)   1-9|s toggle select   enter play   x swap 2 sel   esc/c clear   e end turn   i details   tab cycle   q quit")
-		}
 		if m.g.Phase == "game_over" {
-			return dimStyle.Render("game over — tab to browse   q to quit")
+			return dimStyle.Render("←→ move   tab browse   q quit")
 		}
-		return dimStyle.Render("🤖 bot thinking…   (i details / tab to browse)")
+		if !m.isTurn(m.me) {
+			return dimStyle.Render("←→ move   s select   i details   tab browse   q quit")
+		}
+		// Your turn — show only relevant keys based on selection state.
+		parts := []string{"←→ move"}
+		n := len(m.sel)
+		if n == 0 {
+			parts = append(parts, "space select")
+		} else {
+			parts = append(parts, "space unselect")
+			if n == 1 {
+				parts = append(parts, "h/l shift")
+			}
+			if n == 2 {
+				parts = append(parts, "x swap")
+			}
+			if n >= 1 {
+				parts = append(parts, "enter play", "esc clear")
+			}
+		}
+		if n <= 1 && m.g.Phase != "game_over" {
+			parts = append(parts, "e end")
+		}
+		parts = append(parts, "i details", "tab browse", "q quit")
+		return dimStyle.Render(strings.Join(parts, "  "))
 	case logFocus:
-		return dimStyle.Render("↑↓ / j,k scroll log   ← back   tab cycle   q quit")
+		return dimStyle.Render("↑↓ scroll   ← back   tab cycle   q quit")
 	case infoFocus:
-		return dimStyle.Render("↑↓ / j,k scroll text   ← back   tab cycle   q quit")
+		return dimStyle.Render("↑↓ scroll   ← back   tab cycle   q quit")
 	}
 	return dimStyle.Render("q quit")
 }
