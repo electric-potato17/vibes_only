@@ -218,7 +218,9 @@ func renderBoard(cards []Card, selected bool) string {
 	return strings.Join(parts, "  ")
 }
 
-// handView renders selectable hand chips with a caret under the selection.
+// handView renders selectable hand chips with a caret under the current focus.
+// All selected cards (m.sel) are highlighted with selChip; the ▲ caret sits
+// under m.caret (which tracks the single selected card when only one is chosen).
 func (m *Model) handView() string {
 	cards := m.hand()
 	if len(cards) == 0 {
@@ -230,7 +232,7 @@ func (m *Model) handView() string {
 	for i, c := range cards {
 		label := fmt.Sprintf("%d %s %s", i+1, cardIcon(c.Key), cardName(c.Key))
 		label = pad(label, chipWidth)
-		if i == m.sel {
+		if containsInt(m.sel, i) {
 			chips = append(chips, selChip.Render(label))
 		} else {
 			chips = append(chips, chip.Render(label))
@@ -238,9 +240,8 @@ func (m *Model) handView() string {
 	}
 	row := strings.Join(chips, " ")
 
-	// Caret row: a ▲ under the number of the selected chip. Each chip renders
-	// chipWidth cells + 1 cell of style padding each side, joined by one space.
-	caretPos := m.sel*(chipWidth+3) + 1
+	// Caret row: a ▲ under the focused chip.
+	caretPos := m.caret*(chipWidth+3) + 1
 	caretRow := strings.Repeat(" ", caretPos) + caret.Render("▲")
 
 	return row + "\n" + caretRow
@@ -343,10 +344,10 @@ func (m *Model) infoView() string {
 	if len(cards) == 0 {
 		content = infoDescStyle.Render("no card — highlight a card in your hand to view its details")
 	} else {
-		if m.sel >= len(cards) {
-			m.sel = mod(m.sel, len(cards))
+		if m.caret >= len(cards) {
+			m.caret = mod(m.caret, len(cards))
 		}
-		c := cards[m.sel]
+		c := cards[m.caret]
 		def, ok := cardData[c.Key]
 		if !ok {
 			def = cardDef{Name: c.Key}

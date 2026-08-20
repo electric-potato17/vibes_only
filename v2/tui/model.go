@@ -29,7 +29,8 @@ type Model struct {
 	floaters  []Floater
 	lastScore [2]int // last seen score per player, for scoring delta floaters
 
-	sel     int // selected hand index
+	sel     []int // selected hand indices (sorted, deduped); 1–5 playable
+	caret   int // card index the ▲ cursor sits under (navigation + single-select anchor)
 	botBusy bool
 	ticks   int // advances floater aging at half the game tick (see ageFloaters)
 	errMsg  string
@@ -64,11 +65,12 @@ type Floater struct {
 }
 
 const (
-	tickInterval  = 100 * time.Millisecond
-	floaterMaxAge = 4 // age steps (0..3); rise cadence halved in ageFloaters → 50% slower + a row taller
-	maxFloaters   = 6
-	maxLogLines   = 10
-	winThreshold  = 20
+	tickInterval   = 100 * time.Millisecond
+	floaterMaxAge  = 4   // age steps (0..3); rise cadence halved in ageFloaters → 50% slower + a row taller
+	maxFloaters    = 6
+	maxLogLines    = 10
+	winThreshold   = 20
+	maxHandPlay    = 5  // server caps play_hand at 5 cards
 )
 
 // ── Messages ─────────────────────────────────────────────────────────────────
@@ -183,18 +185,44 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case "right", "l":
 				m.moveSel(+1)
 			case "enter", " ":
-				if m.isTurn(m.me) && m.validSel() {
-					cmds = append(cmds, m.playCardCmd(m.sel))
+				// Play whatever is selected (1–5 cards). Works the same
+				// regardless of whether you also have move/swap mode active.
+				if m.isTurn(m.me) && m.validSel() && m.g.Phase != "game_over" {
+					idx := make([]int, len(m.sel))
+					copy(idx, m.sel)
+					cmds = append(cmds, m.playMultiCmd(idx))
 				}
 			case "e":
-				if m.isTurn(m.me) {
+				// End turn only allowed when not mid-reorder.
+				if m.isTurn(m.me) && len(m.sel) <= 1 && m.g.Phase != "game_over" {
 					cmds = append(cmds, m.endTurnCmd())
+				}
+			case "esc", "c":
+				m.sel = m.sel[:0]
+				m.caret = 0
+			case "m":
+				// Move single selected card one slot left.
+				if len(m.sel) == 1 {
+					m.moveCard(-1)
+				}
+			case "M":
+				// Move single selected card one slot right.
+				if len(m.sel) == 1 {
+					m.moveCard(+1)
+				}
+			case "s":
+				// Single → move right (no-op at end); two → swap.
+				if len(m.sel) == 1 {
+					m.moveCard(+1)
+				} else if len(m.sel) == 2 {
+					m.swapCards()
 				}
 			default:
 				if len(msg.String()) == 1 && msg.String() >= "1" && msg.String() <= "9" {
 					n := int(msg.String()[0] - '0')
 					if n-1 < len(m.hand()) {
-						m.sel = n - 1
+						m.toggleSel(n - 1)
+						m.caret = n - 1
 					}
 				}
 			}
@@ -241,6 +269,24 @@ func mod(a, n int) int {
 	return r
 }
 
+// sortIntSlice sorts in place (tiny helper to avoid pulling in sort in callers).
+func sortIntSlice(s []int) {
+	for i := 1; i < len(s); i++ {
+		for j := i; j > 0 && s[j-1] > s[j]; j-- {
+			s[j-1], s[j] = s[j], s[j-1]
+		}
+	}
+}
+
+func containsInt(s []int, v int) bool {
+	for _, x := range s {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
 // isSuppressedBotErr reports errors that are benign races for the auto-player:
 // the server rejected the action because it wasn't this client's turn, or the
 // game already ended. The tick loop re-evaluates on the next tick.
@@ -255,12 +301,13 @@ func isSuppressedBotErr(err error) bool {
 
 // ── Actions ──────────────────────────────────────────────────────────────────
 
-func (m *Model) playCardCmd(idx int) tea.Cmd {
+// playMultiCmd sends the current selection as hand_indices. Server caps at 5.
+func (m *Model) playMultiCmd(indices []int) tea.Cmd {
 	return func() tea.Msg {
 		resp, err := m.c.Action(m.gameID, Action{
 			Player:  m.me,
 			Type:    "play_hand",
-			Payload: map[string]any{"hand_indices": []int{idx}},
+			Payload: map[string]any{"hand_indices": indices},
 		})
 		return actionDone{resp: resp, err: err}
 	}
@@ -333,7 +380,8 @@ func (m *Model) applyResp(resp *ReplayResp) {
 	m.seq = resp.Seq
 	m.events = append(m.events, evs...)
 	m.lastScore = m.addFloaters(evs, oldScores)
-	m.sel = 0
+	m.sel = m.sel[:0]
+	m.caret = mod(m.caret, max(1, len(m.hand())))
 	m.errMsg = ""
 	// If the refreshed state no longer has a hand (e.g. the bot just drew and
 	// it's not our turn), drop focus back to the hand so the cursor doesn't
@@ -432,14 +480,68 @@ func (m *Model) hand() []Card {
 func (m *Model) moveSel(d int) {
 	n := len(m.hand())
 	if n == 0 {
-		m.sel = 0
+		m.caret = 0
 		return
 	}
-	m.sel = mod(m.sel+d, n)
+	m.caret = mod(m.caret+d, n)
+	// Single selection tracks the caret; multi-selection moves the caret only.
+	if len(m.sel) <= 1 {
+		m.sel = []int{m.caret}
+	}
+}
+
+// toggleSel adds/removes idx from the selection (no duplicates; capped at 5).
+func (m *Model) toggleSel(idx int) {
+	if idx < 0 || idx >= len(m.hand()) {
+		return
+	}
+	for i, v := range m.sel {
+		if v == idx {
+			m.sel = append(m.sel[:i], m.sel[i+1:]...)
+			return
+		}
+	}
+	if len(m.sel) < maxHandPlay {
+		m.sel = append(m.sel, idx)
+		sortIntSlice(m.sel)
+	}
+}
+
+// moveCard shifts the single selected card left/right (used when len(sel)==1).
+func (m *Model) moveCard(d int) {
+	if len(m.sel) != 1 {
+		return
+	}
+	n := len(m.hand())
+	if n <= 1 {
+		return
+	}
+	src := m.sel[0]
+	dst := mod(src+d, n)
+	m.swapHandPositions(src, dst)
+	m.sel = []int{dst}
+	m.caret = dst
+}
+
+// swapCards swaps the two selected cards' positions (used when len(sel)==2).
+func (m *Model) swapCards() {
+	if len(m.sel) != 2 {
+		return
+	}
+	m.swapHandPositions(m.sel[0], m.sel[1])
+	m.caret = m.sel[1]
+}
+
+func (m *Model) swapHandPositions(a, b int) {
+	h := m.hand()
+	if a < 0 || b < 0 || a >= len(h) || b >= len(h) {
+		return
+	}
+	h[a], h[b] = h[b], h[a]
 }
 
 func (m *Model) validSel() bool {
-	return m.sel >= 0 && m.sel < len(m.hand())
+	return len(m.sel) >= 1 && len(m.sel) <= maxHandPlay
 }
 
 // termWidth is the last known terminal width, falling back to 80 until the
