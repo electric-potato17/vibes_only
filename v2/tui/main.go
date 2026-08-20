@@ -13,7 +13,7 @@ func main() {
 	flag.Parse()
 
 	loadCards()
-	m := &Model{c: NewClient(*server), me: 0, bot: 1, gameID: *gameID}
+	m := &Model{c: NewClient(*server), me: 0, bot: 1, gameID: *gameID, spectate: *gameID != ""}
 
 	if _, err := tea.NewProgram(m, tea.WithAltScreen()).Run(); err != nil {
 		log.Fatal(err)

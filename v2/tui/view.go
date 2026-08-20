@@ -20,6 +20,10 @@ var (
 			Border(lipgloss.RoundedBorder()).
 			Padding(0, 1)
 
+	// Tall panel variant for the top boards — extra vertical padding so YOU /
+	// ENEMY sit a little heavier on screen.
+	boardBoxStyle = boxStyle.Padding(1, 1)
+
 	selChip   = lipgloss.NewStyle().Background(lipgloss.Color("57")).Foreground(lipgloss.Color("15")).Bold(true).Padding(0, 1)
 	chip      = lipgloss.NewStyle().Foreground(lipgloss.Color("252")).Padding(0, 1)
 	cardBoard = lipgloss.NewStyle().Foreground(lipgloss.Color("51")).Bold(true)
@@ -27,10 +31,20 @@ var (
 			Background(lipgloss.Color("22"))
 	caret = lipgloss.NewStyle().Foreground(lipgloss.Color("228")).Bold(true)
 
+	// infoBoxStyle: a fixed-size tinted window that previews card metadata.
+	// The dark background is the "tint"; card text is rendered over it.
+	infoBoxStyle = lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(lipgloss.Color("63")).
+			Padding(1, 2).
+			Background(lipgloss.Color("236"))
+	infoDescStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("252"))
+
 	floaterStyles = []lipgloss.Style{
-		lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("226")),  // age 0: bright
-		lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("214")),  // age 1: mid
-		lipgloss.NewStyle().Foreground(lipgloss.Color("243")),             // age 2: fading
+		lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("226")), // age 0: bright
+		lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("214")), // age 1: mid
+		lipgloss.NewStyle().Foreground(lipgloss.Color("243")),            // age 2: fading
+		lipgloss.NewStyle().Foreground(lipgloss.Color("238")),            // age 3: nearly gone
 	}
 )
 
@@ -45,12 +59,12 @@ func (m *Model) View() string {
 	}
 
 	header := m.headerView()
-	board := m.boardView()
-	anim := m.animView()
-	log := m.logView()
+	top := m.boardsView() // YOU (top-left) | ENEMY (top-right), width-aligned
+	row := m.bottomRowView() // LOG | FLOATING TEXT | INFO — tops aligned, one row
+	hand := m.handBoxView()  // bottom: selectable hand + caret
 	help := m.helpView()
 
-	return strings.Join([]string{header, board, anim, log, help, m.errMsg}, "\n")
+	return strings.Join([]string{header, top, row, hand, help, m.errMsg}, "\n")
 }
 
 // ── Header ───────────────────────────────────────────────────────────────────
@@ -96,24 +110,82 @@ func phaseStyle(s string) string {
 
 // ── Board ────────────────────────────────────────────────────────────────────
 
-func (m *Model) boardView() string {
-	enemy := boxStyle.Render(
-		headStyle.Render("👾 ENEMY (P1 · bot)") + "\n" +
-			dimStyle.Render(scoreBar(m.g.Player[1].Score)) + "\n\n" +
-			renderBoard(m.g.Player[1].Board, false),
-	)
-	you := boxStyle.Render(
+// boardBoxWidth is the fixed content width (inside border+padding) of the two
+// top board panels and the description panel, so they line up across the screen.
+const boardBoxWidth = 34
+
+// boardsView renders the two board panels as a top row: YOU on the left, ENEMY
+// on the right, each the same fixed width (width-aligned).
+func (m *Model) boardsView() string {
+	you := boardBoxStyle.Width(boardBoxWidth).Render(
 		headStyle.Render("🧑 YOU (P0 · phil)") + "\n" +
 			dimStyle.Render(scoreBar(m.g.Player[0].Score)) + "\n\n" +
 			renderBoard(m.g.Player[0].Board, true),
 	)
-	hand := boxStyle.Render(
+	enemy := boardBoxStyle.Width(boardBoxWidth).Render(
+		headStyle.Render("👾 ENEMY (P1 · bot)") + "\n" +
+			dimStyle.Render(scoreBar(m.g.Player[1].Score)) + "\n\n" +
+			renderBoard(m.g.Player[1].Board, false),
+	)
+	// YOU hugs the left edge, ENEMY the right edge; a spacer of spaces fills the
+	// gap so they stay width-aligned and edge-anchored regardless of terminal size.
+	outer := lipgloss.Width(you) + lipgloss.Width(enemy)
+	gap := m.termWidth() - outer
+	if gap < 2 {
+		gap = 2
+	}
+	return lipgloss.JoinHorizontal(lipgloss.Left, you, strings.Repeat(" ", gap), enemy)
+}
+
+// handBoxView renders the selectable hand as a bottom-of-screen panel, full
+// width of the terminal.
+func (m *Model) handBoxView() string {
+	return boxStyle.Width(max(60, m.termWidth()-4)).Render(
 		headStyle.Render("🃏 HAND") + "  " +
-			dimStyle.Render(fmt.Sprintf("plays %d/%d", m.g.Player[0].PlaysUsed, m.g.Player[0].MaxPlays)) +
+			dimStyle.Render(fmt.Sprintf("%d cards", len(m.g.Player[0].Hand))) +
 			"\n\n" +
 			m.handView(),
 	)
-	return lipgloss.JoinVertical(lipgloss.Left, enemy, you, hand)
+}
+
+// rowView lays two panels out left/right with a spacer so the left panel
+// kisses the left board edge and the right panel kisses the right edge.
+func (m *Model) rowView(left, right string) string {
+	gap := m.termWidth() - lipgloss.Width(left) - lipgloss.Width(right)
+	if gap < 2 {
+		gap = 2
+	}
+	return lipgloss.JoinHorizontal(lipgloss.Left, left, strings.Repeat(" ", gap), right)
+}
+
+// bottomRowView lays out the lower-middle band as three bubbles whose TOPS sit
+// on the same Y axis: LOG (left edge), FLOATING TEXT (centered in the gap), and
+// the card INFO box (right edge). The left/right panels are width-anchored;
+// the floater is centered between them so the floating event text reads as
+// rising up through the middle of the three.
+func (m *Model) bottomRowView() string {
+	left := m.logView()
+	mid := m.animView()
+	right := m.infoView()
+
+	lw := lipgloss.Width(left)
+	mw := lipgloss.Width(mid)
+	rw := lipgloss.Width(right)
+
+	gap := m.termWidth() - lw - rw
+	if gap < mw+4 {
+		gap = mw + 4
+	}
+	padL := (gap - mw) / 2
+	padR := gap - mw - padL
+
+	return lipgloss.JoinHorizontal(lipgloss.Top,
+		left,
+		strings.Repeat(" ", padL),
+		mid,
+		strings.Repeat(" ", padR),
+		right,
+	)
 }
 
 func scoreBar(score int) string {
@@ -207,7 +279,24 @@ func (m *Model) animView() string {
 		}
 		sb.WriteString("\n" + line)
 	}
-	return boxStyle.Render(sb.String())
+	// Floater panel floats in the bottom row between LOG (left) and INFO
+	// (right); bottomRowView centers it, so we just emit a left-justified box
+	// of a gap-aware width. Capped width keeps it as floating text, not a full-
+	// width banner; rise cadence is 50% slower (see ageFloaters).
+	box := boxStyle.Width(m.floaterWidth()).Render(sb.String())
+	return box
+}
+
+// floaterWidth sizes the floating-text panel to sit in the gap between the two
+// boardWidth side panels (LOG on the left, INFO on the right) without crowding
+// them. On a wide terminal it reads up to 80 cells; on a narrow one it shrinks.
+func (m *Model) floaterWidth() int {
+	gap := m.termWidth() - 2*boardBoxWidth
+	fw := max(40, min(80, gap-8))
+	if fw < 30 {
+		fw = 30
+	}
+	return fw
 }
 
 // ── Event log ────────────────────────────────────────────────────────────────
@@ -216,34 +305,144 @@ func (m *Model) logView() string {
 	var sb strings.Builder
 	sb.WriteString(headStyle.Render("📜 LOG"))
 
-	start := 0
-	if len(m.events) > maxLogLines {
-		start = len(m.events) - maxLogLines
+	total := len(m.events)
+	if total == 0 {
+		return boxStyle.Width(boardBoxWidth).Render(sb.String())
 	}
-	for _, ev := range m.events[start:] {
+	// logScroll==0 pins the newest maxLogLines at the bottom; each +1 peels
+	// back one event so older history scrolls into view at the top.
+	off := m.logScroll
+	if off > total {
+		off = total
+	}
+	hi := total - off
+	lo := hi - maxLogLines
+	if lo < 0 {
+		lo = 0
+	}
+	for _, ev := range m.events[lo:hi] {
 		if d := describeEvent(ev); d != "" {
 			sb.WriteString("\n▸ " + d)
 		}
 	}
-	return boxStyle.Render(sb.String())
+	return boxStyle.Width(boardBoxWidth).Render(sb.String())
+}
+
+// infoView renders a fixed-size tinted "info window" describing the currently
+// hovered card (the hand card under the caret). It pulls static metadata from
+// card_data.json. When the box has focus (entered via `i`), the description
+// text is scrollable with ↑/↓ for long entries; otherwise it just shows the
+// top of the description. Navigating the hand while unfocused swaps the card
+// live — that's the "hover" behavior.
+func (m *Model) infoView() string {
+	const boxHeight = 11 // taller tinted preview window
+	boxWidth := boardBoxWidth
+	cards := m.hand()
+
+	var content string
+	if len(cards) == 0 {
+		content = infoDescStyle.Render("no card — highlight a card in your hand to view its details")
+	} else {
+		if m.sel >= len(cards) {
+			m.sel = mod(m.sel, len(cards))
+		}
+		c := cards[m.sel]
+		def, ok := cardData[c.Key]
+		if !ok {
+			def = cardDef{Name: c.Key}
+		}
+		icon := cardIcon(c.Key)
+		name := def.Name
+		if name == "" {
+			name = c.Key
+		}
+		desc := def.Description
+		if desc == "" {
+			desc = "(no description available)"
+		}
+		// Metadata summary line.
+		meta := fmt.Sprintf("score %d  ⌛ %d", cardScore(c.Key), c.Duration)
+		if col := cardColor(c.Key); col != "" {
+			meta += "  color: " + col
+		}
+
+		// Wrap the description to the inner width and slice a scroll window.
+		wrapped := wrapText(desc, boxWidth-2)
+		winH := boxHeight - 2 // 1 header line, 1 meta line, minus a blank
+		start := m.infoScroll
+		if start > len(wrapped) {
+			start = len(wrapped)
+		}
+		end := start + winH
+		if end > len(wrapped) {
+			end = len(wrapped)
+		}
+		var vis []string
+		for _, l := range wrapped[start:end] {
+			vis = append(vis, l)
+		}
+		for len(vis) < winH {
+			vis = append(vis, "")
+		}
+
+		content = titleStyle.Render(fmt.Sprintf("%s %s", icon, name)) + "\n" +
+			dimStyle.Render(meta) + "\n" +
+			infoDescStyle.Render(strings.Join(vis, "\n"))
+	}
+
+	// Vertically pad content to the fixed box height so the layout doesn't jump
+	// as the description scrolls.
+	for strings.Count(content, "\n")+1 < boxHeight {
+		content += "\n"
+	}
+	return infoBoxStyle.Width(boxWidth-2).Height(boxHeight).Render(content)
+}
+
+// wrapText breaks s into lines no wider (in terminal cells) than width.
+func wrapText(s string, width int) []string {
+	if width <= 0 {
+		return []string{s}
+	}
+	words := strings.Fields(s)
+	var lines []string
+	cur := ""
+	for _, w := range words {
+		if cur == "" {
+			cur = w
+		} else if lipgloss.Width(cur)+1+lipgloss.Width(w) <= width {
+			cur += " " + w
+		} else {
+			lines = append(lines, cur)
+			cur = w
+		}
+	}
+	if cur != "" {
+		lines = append(lines, cur)
+	}
+	if len(lines) == 0 {
+		lines = []string{""}
+	}
+	return lines
 }
 
 func describeEvent(ev Event) string {
 	switch ev.Type {
 	case "card_played":
-		return fmt.Sprintf("P%d played %s", ev.Player, ev.Detail)
-	case "card_scored":
-		return fmt.Sprintf("+%s ⚡", ev.Detail)
+		return fmt.Sprintf("P%d played %s ▶", ev.Player, ev.Detail)
+	case "score_update":
+		return fmt.Sprintf("P%d score ⚡%s", ev.Player, ev.Detail)
 	case "card_expired":
 		return ev.Detail + " expired 💨"
 	case "card_drawn":
-		return "drew " + ev.Detail
+		return fmt.Sprintf("P%d drew %s 📥", ev.Player, ev.Detail)
+	case "card_discarded":
+		return fmt.Sprintf("P%d discarded %s 🗑", ev.Player, ev.Detail)
 	case "turn_end":
 		return "→ turn " + ev.Detail
+	case "deck_exhausted":
+		return "🔄 " + ev.Detail
 	case "game_over":
 		return "🏆 " + ev.Detail
-	case "deck_exhausted":
-		return "🏳 " + ev.Detail
 	default:
 		return ""
 	}
@@ -252,11 +451,19 @@ func describeEvent(ev Event) string {
 // ── Help bar ─────────────────────────────────────────────────────────────────
 
 func (m *Model) helpView() string {
-	if m.isTurn(m.me) && m.g.Phase != "game_over" {
-		return dimStyle.Render("←→ / 1-9 select   enter play   e end turn   q quit")
+	switch m.focus {
+	case handFocus:
+		if m.isTurn(m.me) && m.g.Phase != "game_over" {
+			return dimStyle.Render("←→ / 1-9 select   enter play   e end turn   i details   tab cycle   q quit")
+		}
+		if m.g.Phase == "game_over" {
+			return dimStyle.Render("game over — tab to browse   q to quit")
+		}
+		return dimStyle.Render("🤖 bot thinking…   (i details / tab to browse)")
+	case logFocus:
+		return dimStyle.Render("↑↓ / j,k scroll log   ← back   tab cycle   q quit")
+	case infoFocus:
+		return dimStyle.Render("↑↓ / j,k scroll text   ← back   tab cycle   q quit")
 	}
-	if m.g.Phase == "game_over" {
-		return dimStyle.Render("game over — q to quit")
-	}
-	return dimStyle.Render("🤖 bot thinking…")
+	return dimStyle.Render("q quit")
 }
