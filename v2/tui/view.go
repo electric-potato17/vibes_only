@@ -24,9 +24,9 @@ var (
 	// ENEMY sit a little heavier on screen.
 	boardBoxStyle = boxStyle.Padding(1, 1)
 
-	selChip   = lipgloss.NewStyle().Background(lipgloss.Color("57")).Foreground(lipgloss.Color("15")).Bold(true).Padding(0, 1)
-	chip      = lipgloss.NewStyle().Foreground(lipgloss.Color("252")).Padding(0, 1)
-	cardBoard = lipgloss.NewStyle().Foreground(lipgloss.Color("51")).Bold(true)
+	selChip      = lipgloss.NewStyle().Background(lipgloss.Color("57")).Foreground(lipgloss.Color("15")).Bold(true).Padding(0, 1)
+	chip         = lipgloss.NewStyle().Foreground(lipgloss.Color("252")).Padding(0, 1)
+	cardBoard    = lipgloss.NewStyle().Foreground(lipgloss.Color("51")).Bold(true)
 	cardBoardSel = lipgloss.NewStyle().Foreground(lipgloss.Color("51")).Bold(true).
 			Background(lipgloss.Color("22"))
 	caret = lipgloss.NewStyle().Foreground(lipgloss.Color("228")).Bold(true)
@@ -39,6 +39,12 @@ var (
 			Padding(1, 2).
 			Background(lipgloss.Color("236"))
 	infoDescStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("252"))
+
+	// focusColor marks whichever panel owns the keyboard; headers light up in
+	// it (zoomOut) and the zoomed pane's chrome stays bright (zoomIn).
+	focusColor        = lipgloss.Color("119")
+	focusHeadStyle    = lipgloss.NewStyle().Bold(true).Foreground(focusColor)
+	infoBoxFocusStyle = infoBoxStyle.BorderForeground(focusColor)
 
 	floaterStyles = []lipgloss.Style{
 		lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("226")), // age 0: bright
@@ -59,12 +65,24 @@ func (m *Model) View() string {
 	}
 
 	header := m.headerView()
-	top := m.boardsView() // YOU (top-left) | ENEMY (top-right), width-aligned
-	row := m.bottomRowView() // LOG | FLOATING TEXT | INFO — tops aligned, one row
-	hand := m.handBoxView()  // bottom: selectable hand + caret
 	help := m.helpView()
-
-	return strings.Join([]string{header, top, row, hand, help, m.errMsg}, "\n")
+	var mid string
+	switch m.zoom {
+	case zoomIn:
+		// The zoomed pane gets the room; everything else collapses to a one-line
+		// context strip so you keep your bearings.
+		switch m.focus {
+		case boardFocus:
+			mid = strings.Join([]string{m.handStrip(), m.detailsStrip(), m.zoomedBoardView()}, "\n")
+		case logFocus, infoFocus:
+			mid = strings.Join([]string{m.boardsStrip(), m.handStrip(), m.zoomedDetailsView()}, "\n")
+		default: // handFocus
+			mid = strings.Join([]string{m.boardsStrip(), m.detailsStrip(), m.zoomedHandView()}, "\n")
+		}
+	default: // zoomOut
+		mid = strings.Join([]string{m.boardsView(), m.bottomRowView(), m.handBoxView()}, "\n")
+	}
+	return strings.Join([]string{header, mid, help, m.errMsg}, "\n")
 }
 
 // ── Header ───────────────────────────────────────────────────────────────────
@@ -118,12 +136,12 @@ const boardBoxWidth = 34
 // on the right, each the same fixed width (width-aligned).
 func (m *Model) boardsView() string {
 	you := boardBoxStyle.Width(boardBoxWidth).Render(
-		headStyle.Render("🧑 YOU (P0 · phil)") + "\n" +
+		m.regionHead(boardFocus, "🧑 YOU (P0 · phil)") + "\n" +
 			dimStyle.Render(scoreBar(m.g.Player[0].Score)) + "\n\n" +
 			renderBoard(m.g.Player[0].Board, true),
 	)
 	enemy := boardBoxStyle.Width(boardBoxWidth).Render(
-		headStyle.Render("👾 ENEMY (P1 · bot)") + "\n" +
+		m.regionHead(boardFocus, "👾 ENEMY (P1 · bot)") + "\n" +
 			dimStyle.Render(scoreBar(m.g.Player[1].Score)) + "\n\n" +
 			renderBoard(m.g.Player[1].Board, false),
 	)
@@ -140,8 +158,13 @@ func (m *Model) boardsView() string {
 // handBoxView renders the selectable hand as a bottom-of-screen panel, full
 // width of the terminal.
 func (m *Model) handBoxView() string {
-	return boxStyle.Width(max(60, m.termWidth()-4)).Render(
-		headStyle.Render("🃏 HAND") + "  " +
+	return m.handBox(max(60, m.termWidth()-4))
+}
+
+// handBox renders the selectable hand panel at the given content width.
+func (m *Model) handBox(width int) string {
+	return boxStyle.Width(width).Render(
+		m.regionHead(handFocus, "🃏 HAND") + "  " +
 			dimStyle.Render(fmt.Sprintf("%d cards", len(m.g.Player[0].Hand))) +
 			"\n\n" +
 			m.handView(),
@@ -158,16 +181,9 @@ func (m *Model) rowView(left, right string) string {
 	return lipgloss.JoinHorizontal(lipgloss.Left, left, strings.Repeat(" ", gap), right)
 }
 
-// bottomRowView lays out the lower-middle band as three bubbles whose TOPS sit
-// on the same Y axis: LOG (left edge), FLOATING TEXT (centered in the gap), and
-// the card INFO box (right edge). The left/right panels are width-anchored;
-// the floater is centered between them so the floating event text reads as
-// rising up through the middle of the three.
-func (m *Model) bottomRowView() string {
-	left := m.logView()
-	mid := m.animView()
-	right := m.infoView()
-
+// rowViewFlex lays three panels out across the row: left and right anchored
+// to the edges, the middle piece centered in whatever gap remains.
+func (m *Model) rowViewFlex(left, mid, right string) string {
 	lw := lipgloss.Width(left)
 	mw := lipgloss.Width(mid)
 	rw := lipgloss.Width(right)
@@ -186,6 +202,15 @@ func (m *Model) bottomRowView() string {
 		strings.Repeat(" ", padR),
 		right,
 	)
+}
+
+// bottomRowView lays out the lower-middle band as three bubbles whose TOPS sit
+// on the same Y axis: LOG (left edge), FLOATING TEXT (centered in the gap), and
+// the card INFO box (right edge). The left/right panels are width-anchored;
+// the floater is centered between them so the floating event text reads as
+// rising up through the middle of the three.
+func (m *Model) bottomRowView() string {
+	return m.rowViewFlex(m.logView(boardBoxWidth), m.animView(), m.infoView(boardBoxWidth, 11))
 }
 
 func scoreBar(score int) string {
@@ -272,7 +297,7 @@ func (m *Model) animView() string {
 		rows[r] += floaterStyles[f.Age].Render(f.Text)
 	}
 	var sb strings.Builder
-	sb.WriteString(headStyle.Render("✦ FLOATING TEXT"))
+	sb.WriteString(m.regionHead(detailsFocus, "✦ FLOATING TEXT"))
 	for r := 0; r < floaterMaxAge; r++ {
 		line := rows[r]
 		if line == "" {
@@ -302,13 +327,13 @@ func (m *Model) floaterWidth() int {
 
 // ── Event log ────────────────────────────────────────────────────────────────
 
-func (m *Model) logView() string {
+func (m *Model) logView(width int) string {
 	var sb strings.Builder
-	sb.WriteString(headStyle.Render("📜 LOG"))
+	sb.WriteString(m.paneHead(logFocus, detailsFocus, "📜 LOG"))
 
 	total := len(m.events)
 	if total == 0 {
-		return boxStyle.Width(boardBoxWidth).Render(sb.String())
+		return boxStyle.Width(width).Render(sb.String())
 	}
 	// logScroll==0 pins the newest maxLogLines at the bottom; each +1 peels
 	// back one event so older history scrolls into view at the top.
@@ -326,7 +351,7 @@ func (m *Model) logView() string {
 			sb.WriteString("\n▸ " + d)
 		}
 	}
-	return boxStyle.Width(boardBoxWidth).Render(sb.String())
+	return boxStyle.Width(width).Render(sb.String())
 }
 
 // infoView renders a fixed-size tinted "info window" describing the currently
@@ -335,9 +360,13 @@ func (m *Model) logView() string {
 // text is scrollable with ↑/↓ for long entries; otherwise it just shows the
 // top of the description. Navigating the hand while unfocused swaps the card
 // live — that's the "hover" behavior.
-func (m *Model) infoView() string {
-	const boxHeight = 11 // taller tinted preview window
-	boxWidth := boardBoxWidth
+func (m *Model) infoView(width, height int) string {
+	boxWidth := width
+	boxHeight := height
+	boxStyle := infoBoxStyle
+	if m.focus == infoFocus {
+		boxStyle = infoBoxFocusStyle
+	}
 	cards := m.hand()
 
 	var content string
@@ -396,7 +425,7 @@ func (m *Model) infoView() string {
 	for strings.Count(content, "\n")+1 < boxHeight {
 		content += "\n"
 	}
-	return infoBoxStyle.Width(boxWidth-2).Height(boxHeight).Render(content)
+	return boxStyle.Width(boxWidth - 2).Height(boxHeight).Render(content)
 }
 
 // wrapText breaks s into lines no wider (in terminal cells) than width.
@@ -449,44 +478,184 @@ func describeEvent(ev Event) string {
 	}
 }
 
+// ── Zoomed views (zoomIn mode) ───────────────────────────────────────────────
+
+// paneHead renders a panel header. sub is the pane's own panel value (e.g.
+// logFocus) and region the row it belongs to (e.g. detailsFocus); the header
+// lights up whenever the keyboard is on either — the sub-pane in zoomIn, or
+// the whole row when a collective region has focus.
+func (m *Model) paneHead(sub, region panel, s string) string {
+	if m.focus == sub || m.focus == region {
+		return focusHeadStyle.Render(s)
+	}
+	return headStyle.Render(s)
+}
+
+// regionHead is the paneHead form for panes with no sub-identity (boards, hand,
+// floaters): bright only when the region itself has focus.
+func (m *Model) regionHead(region panel, s string) string {
+	if m.focus == region {
+		return focusHeadStyle.Render(s)
+	}
+	return headStyle.Render(s)
+}
+
+// boardRow renders one side's board as a row of chips. The active side's
+// hovered card (boardCard) lights up; the inactive side renders dimmed.
+func (m *Model) boardRow(side boardSide, active bool) string {
+	cards := m.g.Player[int(side)].Board
+	if len(cards) == 0 {
+		return dimStyle.Render("(empty)")
+	}
+	parts := make([]string, len(cards))
+	for i, c := range cards {
+		label := fmt.Sprintf("%s %s ⭐%d ⌛%d", cardIcon(c.Key), cardName(c.Key), cardScore(c.Key)+c.TmpScore, c.Duration)
+		switch {
+		case active && i == m.boardCard:
+			parts[i] = selChip.Render(label)
+		case active:
+			parts[i] = cardBoard.Render(label)
+		default:
+			parts[i] = dimStyle.Render(label)
+		}
+	}
+	return strings.Join(parts, "  ")
+}
+
+// zoomedBoardView expands the board row to full width: both boards as chip
+// rows — the active side lit, its hovered card selected — with a description
+// of the hovered card underneath.
+func (m *Model) zoomedBoardView() string {
+	w := max(60, m.termWidth()-4)
+	var sb strings.Builder
+	sb.WriteString(m.regionHead(boardFocus, "🏰 BOARDS") + "\n\n")
+	for _, s := range []boardSide{boardSideYou, boardSideEnemy} {
+		label := "🧑 YOU"
+		if s == boardSideEnemy {
+			label = "👾 ENEMY"
+		}
+		if m.boardSide == s {
+			label = focusHeadStyle.Render(label)
+		} else {
+			label = dimStyle.Render(label)
+		}
+		sb.WriteString(label + "   " + m.boardRow(s, m.boardSide == s) + "\n\n")
+	}
+	sb.WriteString(m.boardDescBox(w))
+	return boxStyle.Width(w).Render(sb.String())
+}
+
+// boardDescBox describes the hovered card on the active board, info-box flavor.
+func (m *Model) boardDescBox(width int) string {
+	cards := m.g.Player[int(m.boardSide)].Board
+	if len(cards) == 0 {
+		return dimStyle.Render("no cards on this board")
+	}
+	if m.boardCard >= len(cards) {
+		m.boardCard = mod(m.boardCard, len(cards))
+	}
+	c := cards[m.boardCard]
+	def, ok := cardData[c.Key]
+	if !ok {
+		def = cardDef{Name: c.Key}
+	}
+	name := def.Name
+	if name == "" {
+		name = c.Key
+	}
+	desc := def.Description
+	if desc == "" {
+		desc = "(no description available)"
+	}
+	meta := fmt.Sprintf("score %d  ⌛ %d", cardScore(c.Key), c.Duration)
+	if col := cardColor(c.Key); col != "" {
+		meta += "  color: " + col
+	}
+	wrapped := wrapText(desc, width-6)
+	if len(wrapped) > 3 {
+		wrapped = wrapped[:3]
+	}
+	return titleStyle.Render(cardIcon(c.Key)+" "+name) + "\n" +
+		dimStyle.Render(meta) + "\n" +
+		infoDescStyle.Render(strings.Join(wrapped, "\n"))
+}
+
+// zoomedDetailsView expands the middle row to full width: LOG on the left,
+// the floater strip in the gap, INFO on the right.
+func (m *Model) zoomedDetailsView() string {
+	half := max(20, (m.termWidth()-10)/2)
+	return m.rowViewFlex(m.logView(half), m.animView(), m.infoView(half, 15))
+}
+
+// zoomedHandView gives the hand the main room with the live info box alongside,
+// so selecting cards shows their details at the same time.
+func (m *Model) zoomedHandView() string {
+	infoW := boardBoxWidth
+	handW := max(40, m.termWidth()-infoW-8)
+	return m.rowView(m.handBox(handW), m.infoView(infoW, 11))
+}
+
+// ── Context strips (zoomIn: collapsed rows) ──────────────────────────────────
+
+// boardsStrip is the one-line stand-in for the boards row while another pane is
+// zoomed: just the score race.
+func (m *Model) boardsStrip() string {
+	return dimStyle.Render(fmt.Sprintf("▣ boards    ⭐ you %d   ⭐ bot %d", m.g.Player[0].Score, m.g.Player[1].Score))
+}
+
+// detailsStrip is the one-line stand-in for the middle row: the latest event.
+func (m *Model) detailsStrip() string {
+	last := "no events yet"
+	if n := len(m.events); n > 0 {
+		if d := describeEvent(m.events[n-1]); d != "" {
+			last = d
+		}
+	}
+	return dimStyle.Render("▣ " + last)
+}
+
+// handStrip is the one-line stand-in for the hand: card/selection counts.
+func (m *Model) handStrip() string {
+	return dimStyle.Render(fmt.Sprintf("▣ hand    %d cards · %d selected", len(m.hand()), len(m.sel)))
+}
+
 // ── Help bar ─────────────────────────────────────────────────────────────────
 
 func (m *Model) helpView() string {
-	// Common suffix for any hand-focused state.
-	var base []string
-	if m.isTurn(m.me) && m.g.Phase != "game_over" {
-		base = []string{"enter play"}
-	}
-	base = append(base, "i details", "tab browse", "q quit")
-
-	switch m.focus {
-	case handFocus:
-		if m.g.Phase == "game_over" || !m.isTurn(m.me) {
-			return dimStyle.Render("←→ move   tab browse   q quit")
-		}
-		// Your turn — show only relevant keys based on selection count.
-		n := len(m.sel)
-		var parts []string
-		if n == 0 {
-			parts = []string{"space select", "1-5 pick", "esc clear"}
-		} else {
-			parts = []string{"space unselect"}
-			if n == 1 {
-				parts = append(parts, "h/l shift")
-			} else if n == 2 {
-				parts = append(parts, "x swap")
+	switch m.zoom {
+	case zoomOut:
+		return dimStyle.Render("↑↓ panes   ←→ split details   enter zoom in   i details   q quit")
+	case zoomIn:
+		switch m.focus {
+		case boardFocus:
+			return dimStyle.Render("←→ card   ↑↓ switch board   tab zoom out   q quit")
+		case logFocus, infoFocus:
+			return dimStyle.Render("←→ pane   ↑↓ scroll   tab zoom out   q quit")
+		case handFocus:
+			base := []string{"i details", "tab zoom out", "q quit"}
+			if m.g.Phase == "game_over" || !m.isTurn(m.me) {
+				return dimStyle.Render("←→ move   " + strings.Join(base, "  "))
 			}
-			parts = append(parts, "enter play", "esc clear")
+			// Your turn — show only relevant keys based on selection count.
+			n := len(m.sel)
+			var parts []string
+			if n == 0 {
+				parts = []string{"space select", "1-5 pick", "esc clear"}
+			} else {
+				parts = []string{"space unselect"}
+				if n == 1 {
+					parts = append(parts, "h/l shift")
+				} else if n == 2 {
+					parts = append(parts, "x swap")
+				}
+				parts = append(parts, "enter play", "esc back")
+			}
+			if n <= 1 && m.g.Phase != "game_over" {
+				parts = append(parts, "e end")
+			}
+			parts = append(parts, base...)
+			return dimStyle.Render(strings.Join(parts, "  "))
 		}
-		if n <= 1 && m.g.Phase != "game_over" {
-			parts = append(parts, "e end")
-		}
-		parts = append(parts, base...)
-		return dimStyle.Render(strings.Join(parts, "  "))
-	case logFocus:
-		return dimStyle.Render("↑↓ scroll   ← back   tab cycle   q quit")
-	case infoFocus:
-		return dimStyle.Render("↑↓ scroll   ← back   tab cycle   q quit")
 	}
 	return dimStyle.Render("q quit")
 }

@@ -3,6 +3,8 @@ package main
 import (
 	"strings"
 	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 func TestView_RendersPlayableState(t *testing.T) {
@@ -47,5 +49,172 @@ func TestFloaterFade(t *testing.T) {
 	m.ageFloaters()
 	if len(m.floaters) != 0 {
 		t.Errorf("floater should be pruned after 4 ticks, got %+v", m.floaters)
+	}
+}
+
+// ── Zoom navigation ───────────────────────────────────────────────────────────
+
+// keyMsg builds the tea.KeyMsg that bubbletea would deliver for k.
+func keyMsg(k string) tea.KeyMsg {
+	switch k {
+	case "up":
+		return tea.KeyMsg{Type: tea.KeyUp}
+	case "down":
+		return tea.KeyMsg{Type: tea.KeyDown}
+	case "left":
+		return tea.KeyMsg{Type: tea.KeyLeft}
+	case "right":
+		return tea.KeyMsg{Type: tea.KeyRight}
+	case "enter":
+		return tea.KeyMsg{Type: tea.KeyEnter}
+	case "tab":
+		return tea.KeyMsg{Type: tea.KeyTab}
+	case "esc":
+		return tea.KeyMsg{Type: tea.KeyEsc}
+	default:
+		return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)}
+	}
+}
+
+// pressKeys drives the model through a run of keypresses (commands are
+// dropped, never executed — no HTTP in tests).
+func pressKeys(t *testing.T, m *Model, keys ...string) *Model {
+	t.Helper()
+	var mm tea.Model = m
+	for _, k := range keys {
+		var msg tea.Msg = keyMsg(k)
+		var cmd tea.Cmd
+		mm, cmd = mm.Update(msg)
+		_ = cmd
+	}
+	return mm.(*Model)
+}
+
+func navGame() *GameState {
+	return &GameState{
+		Phase: "planning", Turn: 1, CurrentTurn: 0,
+		Player: [2]Side{
+			{Hand: []Card{{Key: "farmer"}, {Key: "knight"}, {Key: "lord"}}, Board: []Card{{Key: "farmer"}, {Key: "knight"}}, Score: 1},
+			{Board: []Card{{Key: "farmer"}, {Key: "lord"}, {Key: "lord"}}, Score: 0},
+		},
+	}
+}
+
+func TestZoom_RegionCycling(t *testing.T) {
+	m := &Model{started: true, g: navGame(), me: 0, bot: 1}
+	// Zero values are the overview on the hand.
+	if m.zoom != zoomOut || m.focus != handFocus {
+		t.Fatalf("zero values should be zoomOut/handFocus, got %v/%v", m.zoom, m.focus)
+	}
+	// up/down move around the three regions, wrapping.
+	if m = pressKeys(t, m, "up"); m.focus != detailsFocus {
+		t.Fatalf("up from hand → %v, want details", m.focus)
+	}
+	if m = pressKeys(t, m, "up"); m.focus != boardFocus {
+		t.Fatalf("up from details → %v, want boards", m.focus)
+	}
+	if m = pressKeys(t, m, "up"); m.focus != handFocus {
+		t.Fatalf("up from boards should wrap to hand, got %v", m.focus)
+	}
+	if m = pressKeys(t, m, "down"); m.focus != boardFocus {
+		t.Fatalf("down from hand should wrap to boards, got %v", m.focus)
+	}
+}
+
+func TestZoom_DetailsSplitAndEnter(t *testing.T) {
+	m := &Model{started: true, g: navGame(), me: 0, bot: 1}
+	// land on the details row, then split it with left/right
+	m = pressKeys(t, m, "up")
+	if m.focus != detailsFocus {
+		t.Fatalf("want details row, got %v", m.focus)
+	}
+	if m = pressKeys(t, m, "left"); m.focus != logFocus {
+		t.Fatalf("left on details → %v, want log", m.focus)
+	}
+	if m = pressKeys(t, m, "right"); m.focus != infoFocus {
+		t.Fatalf("right on details → %v, want info", m.focus)
+	}
+	// enter zooms in on the current sub-pane; tab back out maps to the region
+	if m = pressKeys(t, m, "enter"); m.zoom != zoomIn || m.focus != infoFocus {
+		t.Fatalf("enter → %v/%v, want zoomIn/info", m.zoom, m.focus)
+	}
+	if m = pressKeys(t, m, "tab"); m.zoom != zoomOut || m.focus != detailsFocus {
+		t.Fatalf("tab → %v/%v, want zoomOut/details", m.zoom, m.focus)
+	}
+}
+
+func TestZoom_BoardHover(t *testing.T) {
+	m := &Model{started: true, g: navGame(), me: 0, bot: 1, zoom: zoomIn, focus: boardFocus}
+	if m = pressKeys(t, m, "right"); m.boardSide != boardSideYou || m.boardCard != 1 {
+		t.Fatalf("right → side %v card %d, want you/1", m.boardSide, m.boardCard)
+	}
+	if m = pressKeys(t, m, "right"); m.boardCard != 0 {
+		t.Fatalf("right should wrap, card = %d", m.boardCard)
+	}
+	if m = pressKeys(t, m, "down"); m.boardSide != boardSideEnemy {
+		t.Fatalf("down → side %v, want enemy", m.boardSide)
+	}
+	if m = pressKeys(t, m, "up"); m.boardSide != boardSideYou {
+		t.Fatalf("up → side %v, want you", m.boardSide)
+	}
+}
+
+func TestZoom_InfoJump(t *testing.T) {
+	m := &Model{started: true, g: navGame(), me: 0, bot: 1}
+	if m = pressKeys(t, m, "i"); m.zoom != zoomIn || m.focus != infoFocus {
+		t.Fatalf("i → %v/%v, want zoomIn/info", m.zoom, m.focus)
+	}
+}
+
+func TestApplyResp_ClampsBoardHover(t *testing.T) {
+	m := &Model{g: &GameState{Player: [2]Side{{Board: []Card{{Key: "a"}, {Key: "b"}, {Key: "c"}}}}}, me: 0, bot: 1}
+	m.boardSide = boardSideYou
+	m.boardCard = 2
+	m.applyResp(&ReplayResp{State: &GameState{Player: [2]Side{{Board: []Card{{Key: "a"}}}, {}}}})
+	if m.boardCard != 0 {
+		t.Fatalf("boardCard should clamp to 0 after board shrank, got %d", m.boardCard)
+	}
+}
+
+func TestView_ZoomedPanels(t *testing.T) {
+	m := &Model{started: true, g: navGame(), me: 0, bot: 1, width: 100}
+	m.events = []Event{{Type: "card_played", Player: 0, CardID: "farmer_1", Detail: "farmer"}}
+
+	// zoomed boards: both boards + strips + hover description
+	m2 := *m
+	m2.zoom, m2.focus = zoomIn, boardFocus
+	v := m2.View()
+	for _, want := range []string{"BOARDS", "▣ hand", "▣", "YOU", "ENEMY"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("zoomed board view missing %q:\n%s", want, v)
+		}
+	}
+
+	// zoomed details: log + info across the row, boards/hand as strips
+	m2 = *m
+	m2.zoom, m2.focus = zoomIn, infoFocus
+	v = m2.View()
+	for _, want := range []string{"LOG", "▣ boards", "▣ hand"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("zoomed details view missing %q:\n%s", want, v)
+		}
+	}
+
+	// zoomed hand: hand + live info, boards/details as strips
+	m2 = *m
+	m2.zoom, m2.focus = zoomIn, handFocus
+	v = m2.View()
+	for _, want := range []string{"HAND", "▣ boards", "▣"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("zoomed hand view missing %q:\n%s", want, v)
+		}
+	}
+
+	// default overview keeps the classic chrome
+	v = m.View()
+	for _, want := range []string{"LOG", "FLOATING", "HAND", "▲"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("overview view missing %q:\n%s", want, v)
+		}
 	}
 }

@@ -20,8 +20,8 @@ type Model struct {
 	width int // last known terminal width (drives layout); 0 → 80 fallback
 
 	gameID   string
-	me       int // human is always player 0
-	bot      int // bot is always player 1
+	me       int  // human is always player 0
+	bot      int  // bot is always player 1
 	spectate bool // true when attaching to an existing game: auto-play both sides
 
 	events    []Event // full event log this session
@@ -29,32 +29,53 @@ type Model struct {
 	lastScore [2]int // last seen score per player, for scoring delta floaters
 
 	sel     []int // selected hand indices (sorted, deduped); 1-5 playable
-	caret   int // card index the ▲ cursor sits under (navigation + single-select anchor)
+	caret   int   // card index the ▲ cursor sits under (navigation + single-select anchor)
 	botBusy bool
 	ticks   int // advances floater aging at half the game tick (see ageFloaters)
 	errMsg  string
 
-	// focus selects which panel owns the keyboard: the hand (default), the
-	// event log, or the card-description info box. Only the focused panel
-	// reacts to arrow keys (scrolling hand selection vs log/info scrollback).
+	// focus selects which panel owns the keyboard in zoomIn mode.
+	// In zoomOut mode, focus is the "hovered" panel for global arrow nav.
 	focus      panel
-	infoScroll int // description scroll offset inside the info box
-	logScroll  int // log scrollback offset (0 = newest lines pinned to bottom)
+	zoom       zoomMode  // zoomOut = navigating between panels, zoomIn = interacting within
+	boardSide  boardSide // which board (you/enemy) when boardFocus is zoomed in
+	boardCard  int       // hovered card index when boardFocus is zoomed in
+	infoScroll int       // description scroll offset inside the info box
+	logScroll  int       // log scrollback offset (0 = newest lines pinned to bottom)
 
 	startErr error
 	started  bool
 }
 
-// panel is the set of focusable regions. This is the small nucleus of the
-// "generic navigator" — arrow keys move within a panel (hand selection / log
-// scroll / description scroll); tab cycles between panels. Full cross-panel
-// arrow navigation (moving the cursor up into the board, etc.) is later work.
+// panel is a focusable region. In zoomOut mode, arrows move _between_ panels.
+// In zoomIn mode, keys interact _within_ the zoomed panel.
 type panel int
 
 const (
-	handFocus panel = iota // hand cards + caret
-	logFocus               // event log scrollback
-	infoFocus              // card-description preview box
+	handFocus    panel = iota // hand cards + caret
+	logFocus                  // event log scrollback
+	infoFocus                 // card-description preview box
+	boardFocus                // top board panels (YOU/ENEMY)
+	detailsFocus              // middle row (LOG/FLOAT/INFO collective)
+)
+
+// zoomMode controls how keys are dispatched.
+// - zoomOut: arrows move panel focus globally
+// - zoomIn:  keys interact within the focused panel
+type zoomMode int
+
+const (
+	zoomOut zoomMode = iota
+	zoomIn
+)
+
+// boardSide selects which board is active when boardFocus is zoomed in.
+// The zero value is boardSideYou, the human's board — a sensible default.
+type boardSide int
+
+const (
+	boardSideYou   boardSide = 0
+	boardSideEnemy boardSide = 1
 )
 
 // Floater is THE one animation: a line of text that floats up 3 rows and fades.
@@ -65,12 +86,42 @@ type Floater struct {
 
 const (
 	tickInterval  = 100 * time.Millisecond
-	floaterMaxAge = 4   // age steps (0..3); rise cadence halved in ageFloaters → 50% slower + a row taller
+	floaterMaxAge = 4 // age steps (0..3); rise cadence halved in ageFloaters → 50% slower + a row taller
 	maxFloaters   = 6
 	maxLogLines   = 10
 	winThreshold  = 20
 	maxHandPlay   = 5 // server caps play_hand at 5 cards
 )
+
+// regions is the zoomOut navigation order, top to bottom. In zoomOut mode
+// up/down move panel focus around this ring; enter/tab zoom into the focused
+// region. (logFocus/infoFocus are sub-panes of the details row — they only
+// exist in zoomIn mode, and count as the details row for navigation.)
+var regions = []panel{boardFocus, detailsFocus, handFocus}
+
+// regionOf maps any focus value to the screen region it lives in.
+func regionOf(p panel) panel {
+	if p == logFocus || p == infoFocus {
+		return detailsFocus
+	}
+	return p
+}
+
+// neighborRegion returns the region above/below the current one, wrapping.
+func (m *Model) neighborRegion(down bool) panel {
+	idx := 0
+	for i, r := range regions {
+		if r == regionOf(m.focus) {
+			idx = i
+			break
+		}
+	}
+	n := len(regions)
+	if down {
+		return regions[(idx+1)%n]
+	}
+	return regions[(idx-1+n)%n]
+}
 
 // ── Messages ───────────────────────────────────────────────────────────────────
 
@@ -154,88 +205,126 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if k == "ctrl+c" || k == "q" {
 			return m, tea.Quit
 		}
-		// Arrows + h/l always navigate the hand caret (return focus to hand first).
-		if k == "left" || k == "right" || k == "h" || k == "l" {
-			m.focus = handFocus
-			if len(m.hand()) == 0 {
-				return m, nil
-			}
-			dir := -1
-			if k == "right" || k == "l" {
-				dir = +1
-			}
-			if len(m.sel) == 1 {
-				m.moveCard(dir) // h/l shifts the selected card, caret stays put
-			} else {
-				m.moveSel(dir) // plain caret navigation
-			}
-			return m, nil
-		}
-		// tab cycles focus; esc/backspace drop to hand + clear selection.
-		if k == "tab" {
-			m.focus = panel((int(m.focus) + 1) % 3)
-			if m.focus == infoFocus {
-				m.infoScroll = 0
-			} else if m.focus == logFocus {
-				m.logScroll = 0
-			}
-			return m, nil
-		}
-		if k == "esc" || k == "backspace" {
-			m.focus = handFocus
-			m.infoScroll = 0
-			m.sel = m.sel[:0]
-			m.caret = 0
-			return m, nil
-		}
-		// `i` jumps to the card-description preview.
-		if k == "i" && len(m.hand()) > 0 && m.focus != infoFocus {
+		// `i` shows card details from anywhere: zoom into the details row on
+		// the info pane.
+		if k == "i" && m.focus != infoFocus && len(m.hand()) > 0 {
+			m.zoom = zoomIn
 			m.focus = infoFocus
 			m.infoScroll = 0
 			return m, nil
 		}
 
-		switch m.focus {
-		case handFocus:
+		switch m.zoom {
+		case zoomOut:
+			// Arrows move panel focus around the three screen regions (boards /
+			// details / hand); left/right splits the details row into its LOG /
+			// INFO sub-panes. No in-panel interaction until you zoom in.
 			switch k {
-			case " ":
-				m.toggleSel(m.caret)
-			case "enter":
-				if m.isTurn(m.me) && m.validSel() && m.g.Phase != "game_over" {
-					idx := make([]int, len(m.sel))
-					copy(idx, m.sel)
-					cmds = append(cmds, m.playMultiCmd(idx))
-				}
-			case "e":
-				if m.isTurn(m.me) && len(m.sel) <= 1 && m.g.Phase != "game_over" {
-					cmds = append(cmds, m.endTurnCmd())
-				}
-			case "x":
-				if len(m.sel) == 2 {
-					m.swapCards()
-				}
-			default:
-				if len(k) == 1 && k >= "1" && k <= "9" {
-					n := int(k[0] - '0')
-					if n-1 < len(m.hand()) {
-						m.toggleSel(n - 1)
-						m.caret = n - 1
+			case "up", "down":
+				m.focus = m.neighborRegion(k == "down")
+			case "left", "right":
+				if regionOf(m.focus) == detailsFocus {
+					if k == "left" {
+						m.focus = logFocus
+					} else {
+						m.focus = infoFocus
 					}
 				}
+			case "enter", "tab":
+				m.zoom = zoomIn
+				if m.focus == detailsFocus {
+					m.focus = logFocus // default sub-pane of the details row
+				}
+				if m.focus == infoFocus {
+					m.infoScroll = 0
+				} else if m.focus == logFocus {
+					m.logScroll = 0
+				}
 			}
-		case logFocus:
-			switch k {
-			case "up", "k":
-				m.scrollLog(-1)
-			case "down", "j":
-				m.scrollLog(1)
+		case zoomIn:
+			// tab/esc zoom back out; sub-panes map to their region.
+			if k == "tab" || k == "esc" || k == "backspace" {
+				m.zoom = zoomOut
+				m.focus = regionOf(m.focus)
+				m.sel = m.sel[:0]
+				m.caret = 0
+				return m, nil
 			}
-		case infoFocus:
-			switch k {
-			case "up", "k":
-				m.scrollInfo(-1)
-			case "down", "j":
-				m.scrollInfo(1)
+			switch m.focus {
+			case handFocus:
+				// Arrows + h/l navigate the hand caret.
+				if k == "left" || k == "right" || k == "h" || k == "l" {
+					if len(m.hand()) == 0 {
+						return m, nil
+					}
+					dir := -1
+					if k == "right" || k == "l" {
+						dir = +1
+					}
+					if len(m.sel) == 1 {
+						m.moveCard(dir) // h/l shifts the selected card, caret stays put
+					} else {
+						m.moveSel(dir) // plain caret navigation
+					}
+					return m, nil
+				}
+				switch k {
+				case " ":
+					m.toggleSel(m.caret)
+				case "enter":
+					if m.isTurn(m.me) && m.validSel() && m.g.Phase != "game_over" {
+						idx := make([]int, len(m.sel))
+						copy(idx, m.sel)
+						cmds = append(cmds, m.playMultiCmd(idx))
+					}
+				case "e":
+					if m.isTurn(m.me) && len(m.sel) <= 1 && m.g.Phase != "game_over" {
+						cmds = append(cmds, m.endTurnCmd())
+					}
+				case "x":
+					if len(m.sel) == 2 {
+						m.swapCards()
+					}
+				default:
+					if len(k) == 1 && k >= "1" && k <= "9" {
+						n := int(k[0] - '0')
+						if n-1 < len(m.hand()) {
+							m.toggleSel(n - 1)
+							m.caret = n - 1
+						}
+					}
+				}
+			case boardFocus:
+				// left/right hovers cards on the active board; up/down switches
+				// between the YOU and ENEMY boards.
+				switch k {
+				case "left", "h":
+					m.moveBoardCard(-1)
+				case "right", "l":
+					m.moveBoardCard(+1)
+				case "up", "down":
+					m.boardSide = 1 - m.boardSide
+				}
+			case logFocus, infoFocus:
+				// left/right switches sub-pane; up/down scrolls the active one.
+				switch k {
+				case "left", "h":
+					m.focus = logFocus
+				case "right", "l":
+					m.focus = infoFocus
+				case "up", "k":
+					if m.focus == logFocus {
+						m.scrollLog(-1)
+					} else {
+						m.scrollInfo(-1)
+					}
+				case "down", "j":
+					if m.focus == logFocus {
+						m.scrollLog(1)
+					} else {
+						m.scrollInfo(1)
+					}
+				}
 			}
 		}
 
@@ -375,10 +464,19 @@ func (m *Model) applyResp(resp *ReplayResp) {
 	m.sel = m.sel[:0]
 	m.caret = mod(m.caret, max(1, len(m.hand())))
 	m.errMsg = ""
+	// Keep the board hover within the (possibly shrunken) active board.
+	if m.g != nil {
+		if n := len(m.g.Player[int(m.boardSide)].Board); n > 0 {
+			m.boardCard = mod(m.boardCard, n)
+		} else {
+			m.boardCard = 0
+		}
+	}
 	// If the refreshed state no longer has a hand (e.g. the bot just drew and
-	// it's not our turn), drop focus back to the hand so the cursor doesn't
-	// dangle over a now-missing card.
+	// it's not our turn), drop back to the overview on the hand so the cursor
+	// doesn't dangle over a now-missing card.
 	if len(m.hand()) == 0 {
+		m.zoom = zoomOut
 		m.focus = handFocus
 		m.infoScroll = 0
 	}
@@ -476,6 +574,19 @@ func (m *Model) moveSel(d int) {
 		return
 	}
 	m.caret = mod(m.caret+d, n)
+}
+
+// moveBoardCard hovers to the neighboring card on the active board, wrapping.
+func (m *Model) moveBoardCard(d int) {
+	if m.g == nil {
+		return
+	}
+	n := len(m.g.Player[int(m.boardSide)].Board)
+	if n == 0 {
+		m.boardCard = 0
+		return
+	}
+	m.boardCard = mod(m.boardCard+d, n)
 }
 
 // toggleSel adds/removes idx from the selection (no duplicates; capped at 5).
