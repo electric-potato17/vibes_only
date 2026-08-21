@@ -159,6 +159,41 @@ func TestZoom_BoardHover(t *testing.T) {
 	}
 }
 
+func TestPlay_HandOrderSync(t *testing.T) {
+	g := &GameState{Phase: "planning", Turn: 1, CurrentTurn: 0,
+		Player: [2]Side{{Hand: []Card{{ID: "c1", Key: "farmer"}, {ID: "c2", Key: "knight"}, {ID: "c3", Key: "lord"}}}}}
+	m := &Model{g: g, me: 0, bot: 1}
+
+	// Unshifted: the payload is a plain index list (no hand_order key).
+	p := playHandPayload([]int{1}, nil)
+	if _, ok := p["hand_order"]; ok {
+		t.Fatal("hand_order must be omitted for an unshifted hand")
+	}
+
+	// Shift the selected card: the flag is set and the order carries the shift.
+	m.caret = 1
+	m.toggleSel(1)
+	m.moveCard(-1) // knight moves from slot 1 to slot 0
+	if !m.reordered {
+		t.Fatal("moveCard should flag the hand as reordered")
+	}
+	order := m.handOrder()
+	if len(order) != 3 || order[0] != "c2" || order[1] != "c1" {
+		t.Fatalf("handOrder after shift = %v, want [c2 c1 ...]", order)
+	}
+	p = playHandPayload(m.sel, order)
+	ho, ok := p["hand_order"].([]string)
+	if !ok || len(ho) != 3 || ho[0] != "c2" {
+		t.Fatalf("payload hand_order = %v, want the shifted order", p["hand_order"])
+	}
+
+	// A state refresh clears the flag: the hand is the server's order again.
+	m.applyResp(&ReplayResp{State: g, Events: nil})
+	if m.reordered {
+		t.Fatal("applyResp should clear the reordered flag")
+	}
+}
+
 func TestInfo_PinsToSelection(t *testing.T) {
 	// Keys absent from card_data.json on purpose: the test must hold whether
 	// or not loadCards() has run, since names fall back to the raw key.

@@ -66,6 +66,10 @@ func (m *Model) View() string {
 
 	header := m.headerView()
 	help := m.helpView()
+	err := ""
+	if m.errMsg != "" {
+		err = errStyle.Render(m.errMsg)
+	}
 	var mid string
 	switch m.zoom {
 	case zoomIn:
@@ -82,7 +86,7 @@ func (m *Model) View() string {
 	default: // zoomOut
 		mid = strings.Join([]string{m.boardsView(), m.bottomRowView(), m.handBoxView()}, "\n")
 	}
-	return strings.Join([]string{header, mid, help, m.errMsg}, "\n")
+	return strings.Join([]string{header, mid, help, err}, "\n")
 }
 
 // ── Header ───────────────────────────────────────────────────────────────────

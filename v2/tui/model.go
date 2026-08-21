@@ -28,12 +28,13 @@ type Model struct {
 	floaters  []Floater
 	lastScore [2]int // last seen score per player, for scoring delta floaters
 
-	sel     []int // selected hand indices (sorted, deduped); 1-5 playable
-	caret   int   // card index the ▲ cursor sits under (navigation + single-select anchor)
-	lastSel int   // most recently selected index; -1 = none (the info box pins to this)
-	botBusy bool
-	ticks   int // advances floater aging at half the game tick (see ageFloaters)
-	errMsg  string
+	sel       []int // selected hand indices (sorted, deduped); 1-5 playable
+	caret     int   // card index the ▲ cursor sits under (navigation + single-select anchor)
+	lastSel   int   // most recently selected index; -1 = none (the info box pins to this)
+	reordered bool  // local h/l/x reordering diverges from the server's hand order
+	botBusy   bool
+	ticks     int // advances floater aging at half the game tick (see ageFloaters)
+	errMsg    string
 
 	// focus selects which panel owns the keyboard in zoomIn mode.
 	// In zoomOut mode, focus is the "hovered" panel for global arrow nav.
@@ -277,7 +278,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					if m.isTurn(m.me) && m.validSel() && m.g.Phase != "game_over" {
 						idx := make([]int, len(m.sel))
 						copy(idx, m.sel)
-						cmds = append(cmds, m.playMultiCmd(idx))
+						var order []string
+						if m.reordered {
+							order = m.handOrder() // snapshot in the UI goroutine
+						}
+						cmds = append(cmds, m.playMultiCmd(idx, order))
 					}
 				case "e":
 					if m.isTurn(m.me) && len(m.sel) <= 1 && m.g.Phase != "game_over" {
@@ -385,13 +390,40 @@ func isSuppressedBotErr(err error) bool {
 
 // ── Actions ────────────────────────────────────────────────────────────────────
 
-// playMultiCmd sends the current selection as hand_indices. Server caps at 5.
-func (m *Model) playMultiCmd(indices []int) tea.Cmd {
+// handOrder returns the hand's card IDs in the current (possibly locally
+// reordered) display order. The engine's play_hand accepts this as
+// hand_order and applies it BEFORE interpreting hand_indices, so local
+// h/l/x reorders are honored instead of silently mapping indices onto the
+// server's original order (which would play the wrong cards).
+func (m *Model) handOrder() []string {
+	h := m.hand()
+	ids := make([]string, len(h))
+	for i, c := range h {
+		ids[i] = c.ID
+	}
+	return ids
+}
+
+// playHandPayload builds the play_hand action payload: the selection as
+// hand_indices, plus hand_order (full card-ID order) when the local hand was
+// reordered — the engine applies hand_order before interpreting the indices,
+// so shifted/swapped cards resolve to what the user is looking at.
+func playHandPayload(indices []int, order []string) map[string]any {
+	payload := map[string]any{"hand_indices": indices}
+	if len(order) > 0 {
+		payload["hand_order"] = order
+	}
+	return payload
+}
+
+// playMultiCmd sends the current selection. Server caps at 5.
+func (m *Model) playMultiCmd(indices []int, order []string) tea.Cmd {
+	payload := playHandPayload(indices, order)
 	return func() tea.Msg {
 		resp, err := m.c.Action(m.gameID, Action{
 			Player:  m.me,
 			Type:    "play_hand",
-			Payload: map[string]any{"hand_indices": indices},
+			Payload: payload,
 		})
 		return actionDone{resp: resp, err: err}
 	}
@@ -465,6 +497,7 @@ func (m *Model) applyResp(resp *ReplayResp) {
 	m.lastScore = m.addFloaters(evs, oldScores)
 	m.sel = m.sel[:0]
 	m.lastSel = -1
+	m.reordered = false // the refreshed hand is the server's canonical order
 	m.caret = mod(m.caret, max(1, len(m.hand())))
 	m.errMsg = ""
 	// Keep the board hover within the (possibly shrunken) active board.
@@ -630,6 +663,7 @@ func (m *Model) moveCard(d int) {
 	m.swapHandPositions(src, dst)
 	m.sel = []int{dst}
 	m.lastSel = dst
+	m.reordered = true
 }
 
 // swapCards swaps the two selected cards' positions (used when len(sel)==2).
@@ -639,6 +673,7 @@ func (m *Model) swapCards() {
 	}
 	m.swapHandPositions(m.sel[0], m.sel[1])
 	m.caret = m.sel[1]
+	m.reordered = true
 	// The two selected cards traded places; keep the info pinned to the same card.
 	switch m.lastSel {
 	case m.sel[0]:
