@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func TestView_RendersPlayableState(t *testing.T) {
@@ -191,6 +192,42 @@ func TestPlay_HandOrderSync(t *testing.T) {
 	m.applyResp(&ReplayResp{State: g, Events: nil})
 	if m.reordered {
 		t.Fatal("applyResp should clear the reordered flag")
+	}
+}
+
+// TestView_FitsTerminalWidth is the layout regression net: every view state
+// (zoom × focused panel) must render within the terminal width at the common
+// terminal sizes — no clipped boxes, no off-screen overflow. It includes a
+// 5-card hand so chip wrapping is exercised.
+func TestView_FitsTerminalWidth(t *testing.T) {
+	g := func() *GameState {
+		return &GameState{
+			Phase: "planning", Turn: 3, CurrentTurn: 0,
+			Player: [2]Side{
+				{Hand: []Card{{Key: "farmer"}, {Key: "knight"}, {Key: "lord"}, {Key: "gardener"}, {Key: "veteran"}},
+					Board: []Card{{Key: "farmer"}, {Key: "knight"}}, Score: 12},
+				{Hand: []Card{{Key: "farmer"}}, Board: []Card{{Key: "farmer"}, {Key: "lord"}}, Score: 8},
+			},
+		}
+	}
+	for _, w := range []int{80, 100, 120, 140} {
+		m := &Model{started: true, g: g(), me: 0, bot: 1, width: w}
+		m.events = []Event{{Type: "card_played", Player: 0, Detail: "knight"}, {Type: "score_update", Player: 0, Detail: "12"}}
+		m.floaters = []Floater{{Text: "+2 ⚡", Age: 0}, {Text: "📥 farmer", Age: 1}}
+		for _, zm := range []zoomMode{zoomOut, zoomIn} {
+			for _, f := range []panel{boardFocus, logFocus, infoFocus, handFocus} {
+				mm := *m
+				mm.zoom, mm.focus = zm, f
+				mm.sel = []int{1}
+				mm.lastSel = 1
+				v := mm.View()
+				for _, line := range strings.Split(v, "\n") {
+					if lw := ansi.StringWidth(line); lw > w {
+						t.Errorf("width %d %v/%v: line %d cells > %d:\n%s", w, zm, f, lw, w, line)
+					}
+				}
+			}
+		}
 	}
 }
 

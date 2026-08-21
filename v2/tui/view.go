@@ -171,7 +171,7 @@ func (m *Model) handBox(width int) string {
 		m.regionHead(handFocus, "🃏 HAND") + "  " +
 			dimStyle.Render(fmt.Sprintf("%d cards", len(m.g.Player[0].Hand))) +
 			"\n\n" +
-			m.handView(),
+			m.handView(max(2, width-2)),
 	)
 }
 
@@ -208,13 +208,26 @@ func (m *Model) rowViewFlex(left, mid, right string) string {
 	)
 }
 
-// bottomRowView lays out the lower-middle band as three bubbles whose TOPS sit
-// on the same Y axis: LOG (left edge), FLOATING TEXT (centered in the gap), and
-// the card INFO box (right edge). The left/right panels are width-anchored;
-// the floater is centered between them so the floating event text reads as
-// rising up through the middle of the three.
+// bottomRowView lays out the lower band: LOG (left), FLOATING TEXT (center),
+// INFO (right) — tops aligned. A boxed floater needs ≥ 124 cols (two 38-wide
+// side boxes + a floater box + gutters); below that the floater goes bare
+// (still floating, just unboxed) and is capped to the gap, and below 100 cols
+// the side boxes slim down so the whole row always fits the terminal.
 func (m *Model) bottomRowView() string {
-	return m.rowViewFlex(m.logView(boardBoxWidth), m.animView(), m.infoView(boardBoxWidth, 11))
+	w := m.termWidth()
+	sideW := boardBoxWidth
+	boxed := w >= 124
+	cap := 0
+	if !boxed {
+		if w < 100 {
+			sideW = 28
+		}
+		cap = w - 2*(sideW+4) - 4
+		if cap < 4 {
+			cap = 4
+		}
+	}
+	return m.rowViewFlex(m.logView(sideW), m.animView(boxed, cap), m.infoView(sideW, 11))
 }
 
 func scoreBar(score int) string {
@@ -247,33 +260,39 @@ func renderBoard(cards []Card, selected bool) string {
 	return strings.Join(parts, "  ")
 }
 
-// handView renders selectable hand chips with a caret under the current focus.
-// All selected cards (m.sel) are highlighted with selChip; the ▲ caret sits
-// under m.caret (which tracks the single selected card when only one is chosen).
-func (m *Model) handView() string {
+// handView renders the selectable hand chips. Chips are 16 cells wide (14 +
+// padding) with a space between → a 17-cell stride, so many cards wrap to
+// multiple rows to fit the box. Every row gets a caret row with a ▲ under the
+// focused chip (blank elsewhere), so the cursor always sits under its card.
+func (m *Model) handView(inner int) string {
 	cards := m.hand()
 	if len(cards) == 0 {
 		return dimStyle.Render("(empty — end turn to draw)")
 	}
 
-	// Row of chips.
-	var chips []string
+	stride := chipWidth + 3
+	perRow := max(1, inner/stride)
+
+	labels := make([]string, len(cards))
 	for i, c := range cards {
-		label := fmt.Sprintf("%d %s %s", i+1, cardIcon(c.Key), cardName(c.Key))
-		label = pad(label, chipWidth)
+		label := pad(fmt.Sprintf("%d %s %s", i+1, cardIcon(c.Key), cardName(c.Key)), chipWidth)
 		if containsInt(m.sel, i) {
-			chips = append(chips, selChip.Render(label))
+			labels[i] = selChip.Render(label)
 		} else {
-			chips = append(chips, chip.Render(label))
+			labels[i] = chip.Render(label)
 		}
 	}
-	row := strings.Join(chips, " ")
 
-	// Caret row: a ▲ under the focused chip.
-	caretPos := m.caret*(chipWidth+3) + 1
-	caretRow := strings.Repeat(" ", caretPos) + caret.Render("▲")
-
-	return row + "\n" + caretRow
+	var sb strings.Builder
+	for start := 0; start < len(labels); start += perRow {
+		end := min(start+perRow, len(labels))
+		sb.WriteString(strings.Join(labels[start:end], " "))
+		if m.caret >= start && m.caret < end {
+			sb.WriteString("\n" + strings.Repeat(" ", (m.caret-start)*stride+1) + caret.Render("▲"))
+		}
+		sb.WriteString("\n")
+	}
+	return strings.TrimRight(sb.String(), "\n")
 }
 
 // pad pads s to w terminal cells (emoji count as 2) or truncates to fit.
@@ -286,9 +305,11 @@ func pad(s string, w int) string {
 
 // ── Animation strip ──────────────────────────────────────────────────────────
 
-// animView renders the ONE animation: recent event text floats up 3 rows and
-// fades. Age 0 sits on the bottom row, age 2 on the top row, then it's pruned.
-func (m *Model) animView() string {
+// animView renders THE one animation: recent event text floats up 3 rows and
+// fades. boxed=true wraps the strip in a panel; boxed=false emits bare lines
+// for narrow terminals where the box would not fit, truncated to cap cells so
+// the row never overflows the screen.
+func (m *Model) animView(boxed bool, cap int) string {
 	var rows [floaterMaxAge]string
 	for _, f := range m.floaters {
 		r := floaterMaxAge - 1 - f.Age // age0→row2, age1→row1, age2→row0
@@ -307,24 +328,26 @@ func (m *Model) animView() string {
 		if line == "" {
 			line = dimStyle.Render("·")
 		}
+		if cap > 0 {
+			line = ansi.Truncate(line, cap, "")
+		}
 		sb.WriteString("\n" + line)
 	}
-	// Floater panel floats in the bottom row between LOG (left) and INFO
-	// (right); bottomRowView centers it, so we just emit a left-justified box
-	// of a gap-aware width. Capped width keeps it as floating text, not a full-
-	// width banner; rise cadence is 50% slower (see ageFloaters).
-	box := boxStyle.Width(m.floaterWidth()).Render(sb.String())
-	return box
+	if boxed {
+		return boxStyle.Width(m.floaterWidth()).Render(sb.String())
+	}
+	return sb.String()
 }
 
-// floaterWidth sizes the floating-text panel to sit in the gap between the two
-// boardWidth side panels (LOG on the left, INFO on the right) without crowding
-// them. On a wide terminal it reads up to 80 cells; on a narrow one it shrinks.
+// floaterWidth sizes the boxed floating-text panel: the gap between the two
+// rendered side boxes (each boardBoxWidth + border + padding = +4), minus
+// 2-cell gutters on each side, clamped so the strip stays readable and never
+// forces the row past the terminal.
 func (m *Model) floaterWidth() int {
-	gap := m.termWidth() - 2*boardBoxWidth
-	fw := max(40, min(80, gap-8))
-	if fw < 30 {
-		fw = 30
+	gap := m.termWidth() - 2*(boardBoxWidth+4)
+	fw := max(36, min(76, gap-12))
+	if fw < 20 {
+		fw = 20
 	}
 	return fw
 }
@@ -592,10 +615,11 @@ func (m *Model) boardDescBox(width int) string {
 }
 
 // zoomedDetailsView expands the middle row to full width: LOG on the left,
-// the floater strip in the gap, INFO on the right.
+// the floater as a bare (unboxed) strip in the gap — the two wide side boxes
+// leave no room for a panel — and INFO on the right.
 func (m *Model) zoomedDetailsView() string {
-	half := max(20, (m.termWidth()-10)/2)
-	return m.rowViewFlex(m.logView(half), m.animView(), m.infoView(half, 15))
+	half := max(20, (m.termWidth()-24)/2)
+	return m.rowViewFlex(m.logView(half), m.animView(false, 12), m.infoView(half, 15))
 }
 
 // zoomedHandView gives the hand the main room with the live info box alongside,
@@ -633,40 +657,47 @@ func (m *Model) handStrip() string {
 // ── Help bar ─────────────────────────────────────────────────────────────────
 
 func (m *Model) helpView() string {
+	s := "q quit"
 	switch m.zoom {
 	case zoomOut:
-		return dimStyle.Render("↑↓ panes   ←→ split details   enter zoom in   i details   q quit")
+		s = "↑↓ panes   ←→ split details   enter zoom in   i details   q quit"
 	case zoomIn:
 		switch m.focus {
 		case boardFocus:
-			return dimStyle.Render("←→ card   ↑↓ switch board   tab zoom out   q quit")
+			s = "←→ card   ↑↓ switch board   tab zoom out   q quit"
 		case logFocus, infoFocus:
-			return dimStyle.Render("←→ pane   ↑↓ scroll   tab zoom out   q quit")
+			s = "←→ pane   ↑↓ scroll   tab zoom out   q quit"
 		case handFocus:
 			base := []string{"i details", "tab zoom out", "q quit"}
 			if m.g.Phase == "game_over" || !m.isTurn(m.me) {
-				return dimStyle.Render("←→ move   " + strings.Join(base, "  "))
-			}
-			// Your turn — show only relevant keys based on selection count.
-			n := len(m.sel)
-			var parts []string
-			if n == 0 {
-				parts = []string{"space select", "1-5 pick", "esc clear"}
+				s = "←→ move   " + strings.Join(base, "  ")
 			} else {
-				parts = []string{"space unselect"}
-				if n == 1 {
-					parts = append(parts, "h/l shift")
-				} else if n == 2 {
-					parts = append(parts, "x swap")
+				// Your turn — show only relevant keys based on selection count.
+				n := len(m.sel)
+				var parts []string
+				if n == 0 {
+					parts = []string{"space select", "1-5 pick", "esc clear"}
+				} else {
+					parts = []string{"space unselect"}
+					if n == 1 {
+						parts = append(parts, "h/l shift")
+					} else if n == 2 {
+						parts = append(parts, "x swap")
+					}
+					parts = append(parts, "enter play", "esc back")
 				}
-				parts = append(parts, "enter play", "esc back")
+				if n <= 1 && m.g.Phase != "game_over" {
+					parts = append(parts, "e end")
+				}
+				parts = append(parts, base...)
+				s = strings.Join(parts, "  ")
 			}
-			if n <= 1 && m.g.Phase != "game_over" {
-				parts = append(parts, "e end")
-			}
-			parts = append(parts, base...)
-			return dimStyle.Render(strings.Join(parts, "  "))
 		}
 	}
-	return dimStyle.Render("q quit")
+	s = dimStyle.Render(s)
+	// Safety net: never let the help bar overflow the terminal width.
+	if lipgloss.Width(s) > m.termWidth() {
+		s = ansi.Truncate(s, m.termWidth(), "…")
+	}
+	return s
 }
