@@ -30,6 +30,7 @@ type Model struct {
 
 	sel     []int // selected hand indices (sorted, deduped); 1-5 playable
 	caret   int   // card index the ▲ cursor sits under (navigation + single-select anchor)
+	lastSel int   // most recently selected index; -1 = none (the info box pins to this)
 	botBusy bool
 	ticks   int // advances floater aging at half the game tick (see ageFloaters)
 	errMsg  string
@@ -247,6 +248,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.zoom = zoomOut
 				m.focus = regionOf(m.focus)
 				m.sel = m.sel[:0]
+				m.lastSel = -1
 				m.caret = 0
 				return m, nil
 			}
@@ -462,6 +464,7 @@ func (m *Model) applyResp(resp *ReplayResp) {
 	m.events = append(m.events, evs...)
 	m.lastScore = m.addFloaters(evs, oldScores)
 	m.sel = m.sel[:0]
+	m.lastSel = -1
 	m.caret = mod(m.caret, max(1, len(m.hand())))
 	m.errMsg = ""
 	// Keep the board hover within the (possibly shrunken) active board.
@@ -590,6 +593,7 @@ func (m *Model) moveBoardCard(d int) {
 }
 
 // toggleSel adds/removes idx from the selection (no duplicates; capped at 5).
+// The most recently added card becomes lastSel — what the info box pins to.
 func (m *Model) toggleSel(idx int) {
 	if idx < 0 || idx >= len(m.hand()) {
 		return
@@ -597,12 +601,16 @@ func (m *Model) toggleSel(idx int) {
 	for i, v := range m.sel {
 		if v == idx {
 			m.sel = append(m.sel[:i], m.sel[i+1:]...)
+			if len(m.sel) == 0 {
+				m.lastSel = -1
+			}
 			return
 		}
 	}
 	if len(m.sel) < maxHandPlay {
 		m.sel = append(m.sel, idx)
 		sortIntSlice(m.sel)
+		m.lastSel = idx
 	}
 }
 
@@ -621,6 +629,7 @@ func (m *Model) moveCard(d int) {
 	dst := mod(src+d, n)
 	m.swapHandPositions(src, dst)
 	m.sel = []int{dst}
+	m.lastSel = dst
 }
 
 // swapCards swaps the two selected cards' positions (used when len(sel)==2).
@@ -630,6 +639,13 @@ func (m *Model) swapCards() {
 	}
 	m.swapHandPositions(m.sel[0], m.sel[1])
 	m.caret = m.sel[1]
+	// The two selected cards traded places; keep the info pinned to the same card.
+	switch m.lastSel {
+	case m.sel[0]:
+		m.lastSel = m.sel[1]
+	case m.sel[1]:
+		m.lastSel = m.sel[0]
+	}
 }
 
 func (m *Model) swapHandPositions(a, b int) {

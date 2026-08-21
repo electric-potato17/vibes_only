@@ -159,6 +159,37 @@ func TestZoom_BoardHover(t *testing.T) {
 	}
 }
 
+func TestInfo_PinsToSelection(t *testing.T) {
+	// Keys absent from card_data.json on purpose: the test must hold whether
+	// or not loadCards() has run, since names fall back to the raw key.
+	g := &GameState{Phase: "planning", Turn: 1, CurrentTurn: 0,
+		Player: [2]Side{{Hand: []Card{{Key: "goblin"}, {Key: "dragon"}}}, {}}}
+	m := &Model{started: true, g: g, me: 0, bot: 1, zoom: zoomIn, focus: handFocus}
+	m.caret = 1
+	m.toggleSel(1)              // select the dragon
+	m = pressKeys(t, m, "left") // single selection → the card moves left, caret stays
+	v := m.infoView(20, 6)
+	if !strings.Contains(v, "dragon") {
+		t.Errorf("info should stay on the selected card (dragon), got:\n%s", v)
+	}
+	if strings.Contains(v, "goblin") {
+		t.Errorf("info followed the caret to goblin instead of staying on the selection:\n%s", v)
+	}
+	if !strings.Contains(v, "selected") {
+		t.Errorf("pinned info should carry the 'selected' tag:\n%s", v)
+	}
+	// Clearing the selection releases the pin back to caret hover.
+	m.caret = 0
+	m = pressKeys(t, m, " ")
+	if len(m.sel) != 0 {
+		t.Fatalf("space on the selected card should clear it, sel = %v", m.sel)
+	}
+	v = m.infoView(20, 6)
+	if !strings.Contains(v, "cursor") {
+		t.Errorf("unpinned info should carry the 'cursor' tag:\n%s", v)
+	}
+}
+
 func TestZoom_InfoJump(t *testing.T) {
 	m := &Model{started: true, g: navGame(), me: 0, bot: 1}
 	if m = pressKeys(t, m, "i"); m.zoom != zoomIn || m.focus != infoFocus {

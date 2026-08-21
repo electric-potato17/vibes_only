@@ -354,12 +354,13 @@ func (m *Model) logView(width int) string {
 	return boxStyle.Width(width).Render(sb.String())
 }
 
-// infoView renders a fixed-size tinted "info window" describing the currently
-// hovered card (the hand card under the caret). It pulls static metadata from
-// card_data.json. When the box has focus (entered via `i`), the description
-// text is scrollable with ↑/↓ for long entries; otherwise it just shows the
-// top of the description. Navigating the hand while unfocused swaps the card
-// live — that's the "hover" behavior.
+// infoView renders a fixed-size tinted "info window" describing a hand card.
+// It pins to the most recent selection while one exists — so shifting or
+// re-selecting never makes the preview chase the cursor; a "◂ selected" tag
+// marks the pin. With nothing selected it follows the caret as a live hover.
+// When the box has focus (entered via `i`), the description text is
+// scrollable with ↑/↓ for long entries; otherwise it just shows the top.
+// Static metadata comes from card_data.json.
 func (m *Model) infoView(width, height int) string {
 	boxWidth := width
 	boxHeight := height
@@ -376,7 +377,13 @@ func (m *Model) infoView(width, height int) string {
 		if m.caret >= len(cards) {
 			m.caret = mod(m.caret, len(cards))
 		}
-		c := cards[m.caret]
+		idx := m.caret
+		tag := dimStyle.Render("  ▸ cursor")
+		if len(m.sel) > 0 && m.lastSel >= 0 && m.lastSel < len(cards) {
+			idx = m.lastSel
+			tag = focusHeadStyle.Render("  ▸ selected")
+		}
+		c := cards[idx]
 		def, ok := cardData[c.Key]
 		if !ok {
 			def = cardDef{Name: c.Key}
@@ -415,7 +422,7 @@ func (m *Model) infoView(width, height int) string {
 			vis = append(vis, "")
 		}
 
-		content = titleStyle.Render(fmt.Sprintf("%s %s", icon, name)) + "\n" +
+		content = titleStyle.Render(fmt.Sprintf("%s %s", icon, name)) + tag + "\n" +
 			dimStyle.Render(meta) + "\n" +
 			infoDescStyle.Render(strings.Join(vis, "\n"))
 	}
