@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Board Studio</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Titan+One&amp;family=Work+Sans:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;600&amp;display=swap">
+<style>
+:root{
+  --felt:#101b15; --well1:#16251c; --well2:#1e3126;
+  --gold:#d9a441; --goldsoft:#f0d59a; --ivory:#e9e0c8; --ink:#241f17;
+  --line:#3c5744; --pale:#c8d4c0; --dimch:#7f8f79;
+  --card-w:104; --card-h:152;
+}
+*{box-sizing:border-box}
+html,body{background:#0c1510}
+body{
+  min-height:100vh;margin:0;
+  font-family:"Work Sans",system-ui,sans-serif;color:var(--ivory);
+  background:radial-gradient(1200px 700px at 50% 12%,#1b2a201d,var(--felt) 60%,#0a120e 100%),var(--felt);
+}
+h1{font-family:"Titan One","Work Sans",sans-serif;font-size:clamp(38px,6.5vw,78px);text-wrap:balance;margin:.04em 0 0;background:linear-gradient(180deg,#f3da8c,#c98f2f);-webkit-background-clip:text;background-clip:text;color:transparent}
+.frame{max-width:1240px;margin:0 auto;padding:26px clamp(14px,4vw,60px) 70px}
+.kicker{display:flex;align-items:center;gap:.6rem;color:#8fb46a;font-family:"JetBrains Mono",monospace;font-size:11px;letter-spacing:.3em;text-transform:uppercase}
+.kicker:before{content:"";width:20px;height:20px;border:2px solid var(--gold);border-radius:6px;box-shadow:inset 0 0 0 2.5px var(--gold)}
+.lead{max-width:64ch;color:var(--pale);font-size:15px;line-height:1.55;margin-top:16px}
+.helptext{color:var(--dim);font-size:13px;max-width:78ch;line-height:1.5;margin-top:6px}
+.deck{font-family:"JetBrains Mono",monospace;font-size:12px;letter-spacing:.13em;color:#9eb06f;text-transform:uppercase;margin-top:14px}
+.deck:before{content:"◤ "}
+
+.tabs{display:flex;gap:8px;margin-top:24px;flex-wrap:wrap}
+.tab{border:1px solid #34513f;background:transparent;color:var(--pale);font-family:"Titan One",sans-serif;font-size:14.5px;letter-spacing:.02em;padding:9px 17px 10px;border-radius:13px;cursor:pointer;transition:background .16s,color .16s,border-color .16s}
+.tab:hover{border-color:var(--gold);color:#f2e3b4}
+.tab.on{background:var(--well2);border-color:var(--gold);color:#f4e5b6}
+
+.stage{position:relative;margin-top:24px;height:clamp(480px,64vw,640px);border:1px solid var(--line);background:radial-gradient(1000px 560px at 50% 52%,#1a2a20,#101b15 62%,#0a130e 100%);border-radius:22px;overflow:hidden;box-shadow:0 24px 0 -8px rgba(0,0,0,.5),0 4px 0 0 rgba(0,0,0,.3)}
+.stage[data-v="a"]{background:radial-gradient(900px 520px at 50% 48%,#1c2c22 0%,#101b15 60%,#0a120e 100%)}
+.stage[data-v="b"]{background:radial-gradient(1400px 600px at 50% 42%,#141f19 0%,#0d1613 55%,#0a120e 100%)}
+.stage[data-v="c"]{background:radial-gradient(860px 520px at 50% 54%,#21332a 0%,#13221b 55%,#0a120e 100%)}
+
+/* top bar */
+.top{position:absolute;inset:0 0 auto 0;height:54px;display:flex;align-items:center;gap:12px;padding:0 20px;border-bottom:1px solid rgba(60,87,68,.5);background:rgba(15,24,18,.82);z-index:40}
+.tpill{font-family:"JetBrains Mono",monospace;font-size:10.5px;padding:3px 9px;border:1px solid #34513f;border-radius:999px;color:#bcd0a8}
+.tpill.gold{border-color:var(--gold);color:#f4dd98;background:rgba(217,164,65,.12)}
+/* opponents */
+.opp{z-index:30;position:absolute;top:62px;width:54px;height:70px;border-radius:7px;border:1px solid var(--line);overflow:hidden;background:#0b130f}
+.opp img{width:100%;height:100%;object-fit:cover;filter:brightness(.62) saturate(.5)}
+.opp .tag{position:absolute;left:0;right:0;bottom:0;background:rgba(14,20,15,.85);color:var(--pale);font-size:7px;text-align:center;padding:2px 0;font-family:"JetBrains Mono",monospace}
+/* controls */
+.ctrl{position:absolute;left:14px;top:58px;z-index:50;display:flex;gap:5px;align-items:center}
+.pbtn{border:1px solid var(--line);background:rgba(16,26,18,.9);color:var(--pale);font-size:11.5px;padding:6px 12px;border-radius:9px;cursor:pointer;font-family:"Titan One",sans-serif}
+.pbtn:hover{background:#20382a}
+.pbtn.gold{background:rgba(43,32,20,.9);border-color:var(--gold);color:#f6e0a2}
+
+.src{font-family:"JetBrains Mono",monospace;font-size:9.5px;letter-spacing:.2em;color:#40513c;position:absolute;right:12px;bottom:8px;z-index:4}
+
+/* pool well */
+.mark{position:absolute;z-index:2;width:320px;height:180px;left:calc(50% - 160px);top:calc(50% - 118px);border:1px dashed rgba(217,164,65,.55);border-radius:20px;background:linear-gradient(180deg,rgba(25,40,26,.25),rgba(10,18,12,.4))}
+.mark b{position:absolute;top:-13px;left:16px;font-family:"JetBrains Mono",monospace;font-size:9px;color:var(--gold);letter-spacing:.18em;text-transform:uppercase}
+
+/* ============= CARD ============= */
+.card{position:absolute;left:0;top:0;width:var(--card-w);height:var(--card-h);transform:translate3d(0,0,0) rotate(0);will-change:transform,opacity,filter}
+.card .th{position:absolute;left:0;top:0;width:100%;height:100%;border-radius:9px;border:2px solid var(--gold);box-shadow:0 5px 12px rgba(0,0,0,.45)}
+.card .th img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.card .cv{position:absolute;top:-9px;left:-9px;width:19px;height:19px;border-radius:50%;background:linear-gradient(135deg,#f9e2a0,#d9a441);border:2px solid #f0d59a;color:#241813;font-size:10px;font-weight:600;font-family:"JetBrains Mono",monospace;display:flex;align-items:center;justify-content:center}
+.card .nm{position:absolute;left:-1px;right:-1px;bottom:-1px;background:linear-gradient(180deg,transparent,#241813ee);color:#f3ecd7;font-size:9px;letter-spacing:.03em;text-align:center;padding:8px 2px 5px;font-family:"Titan One",sans-serif}
+.card.sel .th{box-shadow:0 0 0 3px #f4dd86,0 0 20px rgba(217,164,65,.6)}
+.card.ghost{opacity:.42;filter:grayscale(.9) brightness(.6)}
+.card.noop{opacity:.85;filter:grayscale(.3) brightness(.85)}
+.card .zv{position:absolute;top:-9px;right:-9px;width:18px;height:18px;border-radius:6px;background:rgba(14,22,15,.9);border:1px solid #7a8f52;color:#dde7c8;font-size:8.5px;display:flex;align-items:center;justify-content:center;font-family:"JetBrains Mono",monospace}
+
+.pool{position:absolute;z-index:3;width:420px;height:230px;left:calc(50% - 210px);top:calc(50% - 128px);pointer-events:none}
+
+/* annotations */
+.anno{position:absolute;right:16px;top:70px;width:216px;border:1px solid var(--line);background:rgba(14,24,18,.86);border-radius:12px;padding:11px 14px}
+.anno h3{font-family:"Titan One",sans-serif;font-size:15px;color:#efe3c2;margin:0 0 5px;text-wrap:balance}
+.anno p{font-size:11.5px;color:#b9cbaa;line-height:1.55;margin:0}
+
+.exp{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}
+.exp .cell{flex:1 1 320px;border:1px solid var(--line);background:var(--well1);border-radius:16px;padding:16px 18px}
+.exp h4{font-family:"Titan One",sans-serif;font-size:14px;color:var(--goldsoft);margin:0 0 8px}
+.exp p{color:var(--pale);font-size:12.5px;line-height:1.5;margin:0}
+.exp code{font-family:"JetBrains Mono",monospace;font-size:11px;color:#c8d4a8}
+</style>
+
+<div class="frame">
+  <div class="kicker">v2 // stdio board</div>
+  <h1>Board Studio</h1>
+  <p class="lead">Three ways to sit a player hand around the play field. Same eight cards, same round — only the vocabulary changes. Pick how cards should <i>talk</i>.</p>
+  <p class="helptext">Each option is a live freeze-frame: tap cards to select, hit <b class=g>Play</b> to ride the chosen cards into the field, replay to reset. Tuning knobs sit under each board.</p>
+
+  <div class="tabs" id=tabs></div>
+  <div id=stageWrap></div>
+  <div class="exp" id=exp></div>
+</div>
+
+<script>
+const ART={
+farmer:"<DATA0>",
+knight:"<DATA1>",
+salvager:"<DATA2>",
+coach:"<DATA3>",
+gardener:"<DATA4>",
+veteran:"<DATA5>",
+farmer_lord:"<DATA6>",
+red_ally:"<DATA7>",
+};
+const HAND=[
+ {id:"farmer",name:"Farmer",cost:1},
+ {id:"knight",name:"Knight",cost:2},
+ {id:"salvager",name:"Salvager",cost:2},
+ {id:"coach",name:"Coach",cost:3},
+ {id:"gardener",name:"Gardener",cost:2},
+ {id:"veteran",name:"Veteran",cost:3},
+ {id:"farmer_lord",name:"Farmer Lord",cost:4},
+ {id:"red_ally",name:"Red Ally",cost:1},
+];
+const OPP=["farmer","knight","coach","veteran"];
+const PL4=[0,2,4,6,7]; // default cards to play
+</script>
