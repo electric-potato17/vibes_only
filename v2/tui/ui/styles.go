@@ -21,6 +21,13 @@ var (
 		Border(lipgloss.RoundedBorder()).
 		Padding(0, 1)
 
+	// HandChip is a plain hand-chip label (legacy view.go chip).
+	HandChip = lipgloss.NewStyle().Foreground(lipgloss.Color("252")).Padding(0, 1)
+	// SelChip marks the selected / hovered chip (legacy view.go selChip).
+	SelChip = lipgloss.NewStyle().Background(lipgloss.Color("57")).Foreground(lipgloss.Color("15")).Bold(true).Padding(0, 1)
+	// BoardChip styles an active board's un-hovered cards (legacy cardBoard).
+	BoardChip = lipgloss.NewStyle().Foreground(lipgloss.Color("51")).Bold(true)
+
 	// FocusColor marks whichever panel owns the keyboard.
 	FocusColor = lipgloss.Color("119")
 )
