@@ -1,11 +1,11 @@
-package main
+package app
 
 import (
 	"testing"
 
 	"github.com/phil/cardgame/v2/tui/api"
 
-	panelcore "github.com/phil/cardgame/v2/tui/panel"
+	"github.com/phil/cardgame/v2/tui/panel"
 )
 
 // fakeLeaf records every key it receives and emits a canned action for one
@@ -26,19 +26,19 @@ func (f *fakeLeaf) HandleKey(g *api.GameState, k string) *api.Action {
 func (f *fakeLeaf) View(g *api.GameState, w, h int) string { return "" }
 func (f *fakeLeaf) Active(g *api.GameState) bool           { return f.on }
 
-func fakeActive(p panelcore.Panel, g *api.GameState) bool {
+func fakeActive(p panel.Panel, g *api.GameState) bool {
 	return p.(*fakeLeaf).on
 }
 
 func fakeKB(on ...bool) (*Keyboard, []*fakeLeaf) {
-	var leaves []panelcore.Panel
+	var leaves []panel.Panel
 	var fakes []*fakeLeaf
 	for i, o := range on {
 		f := &fakeLeaf{title: string(rune('A' + i)), help: "help-" + string(rune('a'+i)), on: o}
 		fakes = append(fakes, f)
 		leaves = append(leaves, f)
 	}
-	meta := []panelcore.LeafMeta{
+	meta := []panel.LeafMeta{
 		{Title: "A", Help: "help-a"},
 		{Title: "B", Help: "help-b"},
 		{Title: "C", Help: "help-c"},

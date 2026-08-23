@@ -1,9 +1,9 @@
-package main
+package app
 
 import (
 	"github.com/phil/cardgame/v2/tui/api"
 
-	panelcore "github.com/phil/cardgame/v2/tui/panel"
+	"github.com/phil/cardgame/v2/tui/panel"
 )
 
 // Keyboard is the navigation core: which leaf owns the keyboard, and how the
@@ -16,15 +16,15 @@ import (
 //	!zoomed   + arrows    → step focus per the table (never reach a leaf)
 //	otherwise             → forwarded to the focused leaf
 type Keyboard struct {
-	leaves []panelcore.Panel
-	meta   []panelcore.LeafMeta
+	leaves []panel.Panel
+	meta   []panel.LeafMeta
 	focus  int
 	zoomed bool
-	active func(panelcore.Panel, *api.GameState) bool // nil = always true
+	active func(panel.Panel, *api.GameState) bool // nil = always true
 }
 
 // Leaf order is FIXED: [board, log, info, hand].
-func NewKeyboard(leaves []panelcore.Panel, meta []panelcore.LeafMeta, active func(panelcore.Panel, *api.GameState) bool) *Keyboard {
+func NewKeyboard(leaves []panel.Panel, meta []panel.LeafMeta, active func(panel.Panel, *api.GameState) bool) *Keyboard {
 	return &Keyboard{leaves: leaves, meta: meta, active: active}
 }
 
@@ -82,10 +82,10 @@ func (kb *Keyboard) Jump(k string, g *api.GameState) bool {
 }
 
 // Leaf returns leaf i for the layout renderer.
-func (kb *Keyboard) Leaf(i int) panelcore.Panel { return kb.leaves[i] }
+func (kb *Keyboard) Leaf(i int) panel.Panel { return kb.leaves[i] }
 
 // Focused returns the leaf that currently owns the keyboard.
-func (kb *Keyboard) Focused() panelcore.Panel { return kb.leaves[kb.focus] }
+func (kb *Keyboard) Focused() panel.Panel { return kb.leaves[kb.focus] }
 
 // FocusedHelp surfaces the focused leaf's help row.
 func (kb *Keyboard) FocusedHelp() string {
@@ -106,7 +106,7 @@ func (kb *Keyboard) Focus() int { return kb.focus }
 
 // Active probes a leaf's activity through the injected policy (nil policy =
 // everything active).
-func (kb *Keyboard) Active(p panelcore.Panel, g *api.GameState) bool {
+func (kb *Keyboard) Active(p panel.Panel, g *api.GameState) bool {
 	if kb.active == nil {
 		return true
 	}
