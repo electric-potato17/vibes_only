@@ -1,0 +1,22 @@
+package game
+
+// PayloadInt safely extracts an integer from an event payload (which JSON-
+// unmarshals into map[string]any as float64). Returns def if the key is
+// missing or not a number.
+func PayloadInt(payload interface{}, key string, def int) int {
+	m, ok := payload.(map[string]any)
+	if !ok {
+		return def
+	}
+	v, ok := m[key]
+	if !ok {
+		return def
+	}
+	switch n := v.(type) {
+	case float64:
+		return int(n)
+	case int:
+		return n
+	}
+	return def
+}

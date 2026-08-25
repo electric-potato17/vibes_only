@@ -24,9 +24,9 @@ const (
 	// Turn lifecycle
 	EventTurnEnd GameEvent = "turn_end"
 
-	// Card play sequence
-	EventBeforeCardPlayed GameEvent = "before_card_played"
-	EventAfterCardPlayed  GameEvent = "after_card_played"
+	// Card play sequence - NEW: batch hand play
+	EventPlayHand   GameEvent = "play_hand"
+	EventCardPlayed GameEvent = "card_played" // emitted per card during batch play
 
 	// Card lifecycle - discard flow
 	EventBeforeDiscard GameEvent = "before_discard"
@@ -60,10 +60,8 @@ type Event struct {
 type ActionType string
 
 const (
-	ActionAddScore      ActionType = "add_score"
-	ActionDrawCard      ActionType = "draw_card"
-	ActionApplyModifier ActionType = "apply_modifier" // apply a modifier to a card in deck
-	ActionModifyDeck    ActionType = "modify_deck"    // directly modify deck (add/remove/transform cards)
+	ActionAddScore ActionType = "add_score"
+	ActionDrawCard ActionType = "draw_card"
 )
 
 // Action is what a card returns in response to an event.
@@ -79,6 +77,40 @@ type CardActionFunc func(ev Event, gs *GameState, self CardRef) *Action
 
 var cardActions = make(map[string]map[GameEvent]CardActionFunc)
 
+// ─── Combo System ────────────────────────────────────────────────────────────────
+
+type ComboFunc func(gs *GameState, player int, playedCards []CardInstance) *Action
+
+var comboActions = make(map[string]ComboFunc)
+
+func RegisterCombo(comboKey string, fn ComboFunc) {
+	comboActions[comboKey] = fn
+}
+
+func processCombos(gs *GameState, player int, playedCards []CardInstance) []Event {
+	var anims []Event
+	colorCounts := make(map[string]int)
+	for _, card := range playedCards {
+		if card.Color != "" {
+			colorCounts[card.Color]++
+		}
+	}
+	for color, count := range colorCounts {
+		if count >= 3 {
+			comboKey := "combo_3_" + color
+			if fn, ok := comboActions[comboKey]; ok {
+				action := fn(gs, player, playedCards)
+				if action != nil {
+					newAnims, emitted := applyAction(gs, action)
+					anims = append(anims, newAnims...)
+					anims = append(anims, emitted...)
+				}
+			}
+		}
+	}
+	return anims
+}
+
 // RegisterAction registers a card's response to an event.
 func RegisterAction(cardKey string, event GameEvent, fn CardActionFunc) {
 	if cardActions[cardKey] == nil {
@@ -89,9 +121,6 @@ func RegisterAction(cardKey string, event GameEvent, fn CardActionFunc) {
 
 // ─── Event Processing (The Core Engine) ───────────────────────────────────────────
 
-// maxChainDepth caps how deep chain triggers can recurse. Prevents infinite
-// loops if a card's effect feeds back into itself.
-const maxChainDepth = 8
 
 // ProcessAll processes all unprocessed events from the log.
 // Returns all animation events produced. The replay cursor lives on gs.
@@ -115,11 +144,15 @@ func processEvent(gs *GameState, ev Event) []Event {
 	var anims []Event
 	seenTypes := map[GameEvent]bool{ev.Type: true}
 
+	// Process ghosts first - they react to events regardless of event type
+	anims = append(anims, ProcessGhosts(gs, ev)...)
+
 	switch ev.Type {
 
-	case EventBeforeCardPlayed:
-		// Handle hand reorder if provided in payload (for sequencing triggers)
-		if orderRaw, ok := ev.Payload.(map[string]any)["hand_order"]; ok {
+	case EventPlayHand:
+		// Handle hand reorder if provided in payload
+		payload, _ := ev.Payload.(map[string]any)
+		if orderRaw, ok := payload["hand_order"]; ok {
 			if orderSlice, ok := orderRaw.([]interface{}); ok {
 				hand := gs.Player[ev.Player].Hand
 				newHand := make([]CardInstance, len(orderSlice))
@@ -141,31 +174,104 @@ func processEvent(gs *GameState, ev Event) []Event {
 					Player: ev.Player,
 					Detail: "hand reordered before play",
 				})
-				// Allow cards to react to hand reorder (sequencing triggers)
 				anims = append(anims, letCardsRespond(gs, ev, collectAllCards(gs), 0, seenTypes)...)
 			}
 		}
 
-		// Core mechanic: move card from hand to board
-		handIdx := payloadInt(ev.Payload, "hand_index")
-		if handIdx < 0 || handIdx >= len(gs.Player[ev.Player].Hand) {
-			return anims // invalid, ignore
+		// Get hand indices to play
+		indicesRaw, ok := payload["hand_indices"].([]interface{})
+		if !ok {
+			return anims
 		}
-		card := gs.MoveHandToBoard(ev.Player, handIdx)
-		gs.UsePlay(ev.Player)
-		anims = append(anims, Event{
-			Type:   "card_played",
-			CardID: card.ID,
-			Player: ev.Player,
-			Detail: card.Name(),
-		})
-		// Board-only: cards in hand can't react to a play (they're inert).
-		// e.g. red_ally on the board triggers when any card is played.
-		anims = append(anims, letCardsRespond(gs, ev, collectBoardCards(gs), 0, seenTypes)...)
+		var handIndices []int
+		for _, v := range indicesRaw {
+			switch n := v.(type) {
+			case float64:
+				handIndices = append(handIndices, int(n))
+			case int:
+				handIndices = append(handIndices, n)
+			}
+		}
+
+		// Collect cards to play FIRST (using original hand indices)
+		// This avoids index shifting when cards are removed from hand
+		hand := gs.Player[ev.Player].Hand
+		var cardsToPlay []CardInstance
+		for _, handIdx := range handIndices {
+			if handIdx < 0 || handIdx >= len(hand) {
+				continue
+			}
+			cardsToPlay = append(cardsToPlay, hand[handIdx])
+		}
+
+		// Remove all played cards from hand at once
+		removeSet := make(map[int]bool)
+		for _, handIdx := range handIndices {
+			if handIdx >= 0 && handIdx < len(hand) {
+				removeSet[handIdx] = true
+			}
+		}
+		newHand := make([]CardInstance, 0, len(hand)-len(removeSet))
+		for i, c := range hand {
+			if !removeSet[i] {
+				newHand = append(newHand, c)
+			}
+		}
+		gs.Player[ev.Player].Hand = newHand
+
+		// Play each card sequentially (left to right)
+		for _, card := range cardsToPlay {
+			// Put card on board temporarily
+			gs.Player[ev.Player].Board = append(gs.Player[ev.Player].Board, card)
+			anims = append(anims, Event{
+				Type:   "card_played",
+				CardID: card.ID,
+				Player: ev.Player,
+				Detail: card.Name(),
+			})
+			// Emit EventCardPlayed so cards like farmer, red_ally can react
+			cardPlayedEv := Event{
+				Type:    EventCardPlayed,
+				Player:  ev.Player,
+				CardID:  card.ID,
+				Detail:  card.Name(),
+			}
+			anims = append(anims, cardPlayedEv)
+			// Board cards react to the play (triggers)
+			anims = append(anims, letCardsRespond(gs, cardPlayedEv, collectBoardCards(gs), 0, seenTypes)...)
+
+			// After triggers resolve, move card to discard
+			// (remove from board, add to discard)
+			if len(gs.Player[ev.Player].Board) > 0 {
+				// Find the card we just played (should be last on board)
+				boardIdx := len(gs.Player[ev.Player].Board) - 1
+				if gs.Player[ev.Player].Board[boardIdx].ID == card.ID {
+					discarded := gs.RemoveFromBoard(ev.Player, boardIdx)
+					gs.DiscardCard(discarded.Key)
+					anims = append(anims, Event{
+						Type:   "card_discarded",
+						CardID: discarded.ID,
+						Player: ev.Player,
+						Detail: discarded.Name(),
+					})
+					// Register ghost if card had duration > 0
+					if discarded.Duration > 0 {
+						RegisterGhost(gs, discarded.Key, ev.Player, discarded.Duration, EventCardPlayed)
+						RegisterGhost(gs, discarded.Key, ev.Player, discarded.Duration, EventTurnEnd)
+						RegisterGhost(gs, discarded.Key, ev.Player, discarded.Duration, EventBeforeDiscard)
+					}
+				}
+			}
+		}
+
+		// Turn ends automatically after hand is played
+		// Emit a synthetic turn_end event for any turn-end triggers
+		turnEndEv := Event{Type: EventTurnEnd, Player: ev.Player}
+		anims = append(anims, processEvent(gs, turnEndEv)...)
 
 	case EventBeforeDiscard:
 		// Core mechanic: move card from hand to discard pile
-		handIdx := payloadInt(ev.Payload, "hand_index")
+		handIdx := PayloadInt(ev.Payload, "hand_index", 0)
 		if handIdx < 0 || handIdx >= len(gs.Player[ev.Player].Hand) {
 			return anims // invalid, ignore
 		}
@@ -176,6 +282,12 @@ func processEvent(gs *GameState, ev Event) []Event {
 			Player: ev.Player,
 			Detail: card.Name(),
 		})
+		// Register ghost if card had duration > 0
+		if card.Duration > 0 {
+			RegisterGhost(gs, card.Key, ev.Player, card.Duration, EventCardPlayed)
+			RegisterGhost(gs, card.Key, ev.Player, card.Duration, EventTurnEnd)
+			RegisterGhost(gs, card.Key, ev.Player, card.Duration, EventBeforeDiscard)
+		}
 		// All cards can react to a discard (salvager in hand draws; board
 		// cards can trigger score gain, etc.). Uses collectAllCards.
 		anims = append(anims, letCardsRespond(gs, ev, collectAllCards(gs), 0, seenTypes)...)
@@ -186,7 +298,7 @@ func processEvent(gs *GameState, ev Event) []Event {
 
 		// Then: check win condition
 		for p := 0; p < 2; p++ {
-			if gs.Player[p].Score >= scoreThreshold {
+			if gs.Player[p].Score >= gs.config.ScoreThreshold {
 				gs.SetPhase(PhaseGameOver)
 				gs.SetWinner(p)
 				anims = append(anims, Event{Type: "game_over", Player: p, Detail: "score threshold reached"})
@@ -220,15 +332,17 @@ func processEvent(gs *GameState, ev Event) []Event {
 					})
 				}
 			}
-			gs.Player[p].PlaysUsed = 0
 		}
+
+		// Expire ghosts
+		anims = append(anims, TickGhosts(gs)...)
 
 		// Flip turn, increment turn
 		gs.FlipTurn()
 		gs.IncrementTurn()
 
 		// Draw cards for new current player
-		drawn := gs.DrawCards(gs.CurrentTurn, drawPerTurn)
+		drawn := gs.DrawCards(gs.CurrentTurn, gs.config.DrawPerTurn)
 		for i := 0; i < drawn; i++ {
 			card := gs.Player[gs.CurrentTurn].Hand[len(gs.Player[gs.CurrentTurn].Hand)-drawn+i]
 			anims = append(anims, Event{
@@ -264,7 +378,7 @@ func processEvent(gs *GameState, ev Event) []Event {
 func applyAction(gs *GameState, a *Action) (anims []Event, emitted []Event) {
 	switch a.Type {
 	case ActionAddScore:
-		amt := payloadInt(a.Payload, "amount")
+		amt := PayloadInt(a.Payload, "amount", 0)
 		gs.AddScore(a.Player, amt)
 		anims = append(anims, Event{
 			Type:   "score_update",
@@ -284,7 +398,7 @@ func applyAction(gs *GameState, a *Action) (anims []Event, emitted []Event) {
 		// Draw a card for the action's player. If the deck is empty, try to
 		// reshuffle from discard; if still nothing, the draw is silently
 		// dropped (animation event still fires so the UI shows the attempt).
-		amt := payloadInt(a.Payload, "amount")
+		amt := PayloadInt(a.Payload, "amount", 0)
 		if amt <= 0 {
 			amt = 1
 		}
@@ -319,63 +433,6 @@ func applyAction(gs *GameState, a *Action) (anims []Event, emitted []Event) {
 				"amount": drawn,
 			},
 		})
-	case ActionApplyModifier:
-		// Apply a modifier to a card in the player's deck (collection).
-		// Payload: { "modifier_key": "mod_plus1", "target_card_key": "farmer" }
-		// This is a shop-time action, not a combat action.
-		// The actual deck modification happens in the shop layer, but we emit
-		// an event here for logging/animation purposes.
-		modifierKey := ""
-		targetKey := ""
-		if m, ok := a.Payload["modifier_key"].(string); ok {
-			modifierKey = m
-		}
-		if t, ok := a.Payload["target_card_key"].(string); ok {
-			targetKey = t
-		}
-		anims = append(anims, Event{
-			Type:   "modifier_applied",
-			Player: a.Player,
-			Detail: fmt.Sprintf("applied %s to %s", modifierKey, targetKey),
-			Payload: map[string]any{
-				"modifier_key":  modifierKey,
-				"target_card_key": targetKey,
-			},
-		})
-		emitted = append(emitted, Event{
-			Type:   EventModifierApplied,
-			Player: a.Player,
-			Payload: map[string]any{
-				"modifier_key":    modifierKey,
-				"target_card_key": targetKey,
-			},
-		})
-	case ActionModifyDeck:
-		// Direct deck modification: add, remove, or transform cards.
-		// Payload: { "operation": "add|remove|transform", "card_key": "...", "new_card_key": "..." }
-		// This is handled by the shop layer; engine just logs it.
-		op := ""
-		cardKey := ""
-		newCardKey := ""
-		if o, ok := a.Payload["operation"].(string); ok {
-			op = o
-		}
-		if c, ok := a.Payload["card_key"].(string); ok {
-			cardKey = c
-		}
-		if n, ok := a.Payload["new_card_key"].(string); ok {
-			newCardKey = n
-		}
-		anims = append(anims, Event{
-			Type:   "deck_modified",
-			Player: a.Player,
-			Detail: fmt.Sprintf("deck %s: %s -> %s", op, cardKey, newCardKey),
-			Payload: map[string]any{
-				"operation":      op,
-				"card_key":       cardKey,
-				"new_card_key":   newCardKey,
-			},
-		})
 	}
 
 	return anims, emitted
@@ -387,6 +444,10 @@ func applyAction(gs *GameState, a *Action) (anims []Event, emitted []Event) {
 func letCardsRespond(gs *GameState, ev Event, refs []CardRef, chainDepth int, seenTypes map[GameEvent]bool) []Event {
 	var anims []Event
 	var chainTriggers []Event
+
+	// Process ghosts for this event
+	anims = append(anims, ProcessGhosts(gs, ev)...)
+
 	for _, ref := range refs {
 		card := gs.getCard(ref)
 		if card == nil {
@@ -406,7 +467,7 @@ func letCardsRespond(gs *GameState, ev Event, refs []CardRef, chainDepth int, se
 	// Chain: each emitted event might itself trigger more card responses.
 	// Skip if (a) depth cap reached, or (b) this event type already fired in
 	// this chain (real cycle — card listening to its own emission).
-	if chainDepth >= maxChainDepth {
+	if chainDepth >= gs.config.MaxChainDepth {
 		return anims
 	}
 	for _, chainedEv := range chainTriggers {
@@ -487,121 +548,95 @@ func determineWinner(gs *GameState) int {
 	return 1 // player 1 wins ties
 }
 
-func payloadInt(p any, key string) int {
-	m, ok := p.(map[string]any)
-	if !ok {
-		return 0
-	}
-	switch n := m[key].(type) {
-	case int:
-		return n
-	case float64:
-		return int(n)
-	}
-	return 0
-}
-
-// ─── User Action Validation ──────────────────────────────────────────────────────
-
-type UserActionType string
-
-const (
-	UserActionPlayCard        UserActionType = "play_card"
-	UserActionEndTurn         UserActionType = "end_turn"
-	UserActionDiscardHandCard UserActionType = "discard_hand_card"
-	UserActionApplyModifier   UserActionType = "apply_modifier"
-	UserActionModifyDeck      UserActionType = "modify_deck"
-)
-
-type UserAction struct {
-	Player  int                    `json:"player"`
-	Type    UserActionType         `json:"type"`
-	Payload map[string]interface{} `json:"payload"`
-}
+// ─── Event Validation ────────────────────────────────────────────────────────
 
 var (
 	ErrInvalidHandIndex = errors.New("invalid hand index")
-	ErrNoPlaysLeft      = errors.New("no plays left this turn")
 	ErrBoardFull        = errors.New("board is full")
 	ErrNotYourTurn      = errors.New("not your turn")
 	ErrGameOver         = errors.New("game is over")
 	ErrHandEmpty        = errors.New("hand is empty")
+	ErrTooManyCards     = errors.New("too many cards selected (max 5)")
 )
 
-func ValidateAction(state *GameState, action UserAction) error {
+// ValidateEvent validates a game event against the current state.
+func ValidateEvent(state *GameState, ev Event) error {
 	if state.Phase == PhaseGameOver {
 		return ErrGameOver
 	}
-	if action.Player < 0 || action.Player > 1 {
-		return fmt.Errorf("invalid player index: %d", action.Player)
+	if ev.Player < 0 || ev.Player > 1 {
+		return fmt.Errorf("invalid player index: %d", ev.Player)
 	}
 
-	switch action.Type {
-	case UserActionPlayCard:
-		return validatePlayCard(state, action)
-	case UserActionEndTurn:
-		if action.Player != state.CurrentTurn {
+	switch ev.Type {
+	case EventPlayHand:
+		return validatePlayHand(state, ev)
+	case EventTurnEnd:
+		if ev.Player != state.CurrentTurn {
 			return ErrNotYourTurn
 		}
 		return nil
-	case UserActionDiscardHandCard:
-		return validateDiscardHandCard(state, action)
-	case UserActionApplyModifier:
-		return validateApplyModifier(state, action)
-	case UserActionModifyDeck:
-		return validateModifyDeck(state, action)
+	case EventBeforeDiscard:
+		return validateDiscardHandCard(state, ev)
 	default:
-		return fmt.Errorf("unknown action type: %s", action.Type)
+		return fmt.Errorf("unknown event type: %s", ev.Type)
 	}
 }
 
-func validatePlayCard(s *GameState, a UserAction) error {
-	side := &s.Player[a.Player]
+func validatePlayHand(s *GameState, ev Event) error {
+	if ev.Player != s.CurrentTurn {
+		return ErrNotYourTurn
+	}
+	side := &s.Player[ev.Player]
+	payload, ok := ev.Payload.(map[string]any)
+	if !ok {
+		return ErrInvalidHandIndex
+	}
+	indicesRaw, ok := payload["hand_indices"].([]interface{})
+	if !ok || len(indicesRaw) == 0 {
+		return ErrInvalidHandIndex
+	}
+	if len(indicesRaw) > s.config.MaxPlayPerTurn {
+		return ErrTooManyCards
+	}
+	var handIndices []int
+	for _, v := range indicesRaw {
+		if f, ok := v.(float64); ok {
+			handIndices = append(handIndices, int(f))
+		}
+	}
+	for _, idx := range handIndices {
+		if idx < 0 || idx >= len(side.Hand) {
+			return ErrInvalidHandIndex
+		}
+	}
+	return nil
+}
 
-	cardIndex := payloadInt(a.Payload, "hand_index")
+func validatePlayCard(s *GameState, ev Event) error {
+	side := &s.Player[ev.Player]
+
+	cardIndex := PayloadInt(ev.Payload, "hand_index", 0)
 	if cardIndex < 0 || cardIndex >= len(side.Hand) {
 		return ErrInvalidHandIndex
 	}
-	if side.PlaysUsed >= side.MaxPlays {
-		return ErrNoPlaysLeft
-	}
-	if len(side.Board) >= maxBoardSize {
+	if len(side.Board) >= s.config.MaxBoardSize {
 		return ErrBoardFull
 	}
 
 	return nil
 }
 
-func validateDiscardHandCard(s *GameState, a UserAction) error {
-	if a.Player != s.CurrentTurn {
+func validateDiscardHandCard(s *GameState, ev Event) error {
+	if ev.Player != s.CurrentTurn {
 		return ErrNotYourTurn
 	}
-	if len(s.Player[a.Player].Hand) == 0 {
+	if len(s.Player[ev.Player].Hand) == 0 {
 		return ErrHandEmpty
 	}
-	idx := payloadInt(a.Payload, "hand_index")
-	if idx < 0 || idx >= len(s.Player[a.Player].Hand) {
+	idx := PayloadInt(ev.Payload, "hand_index", 0)
+	if idx < 0 || idx >= len(s.Player[ev.Player].Hand) {
 		return ErrInvalidHandIndex
-	}
-	return nil
-}
-
-func validateApplyModifier(s *GameState, a UserAction) error {
-	// Shop-time action: allow anytime (not turn-gated)
-	modifierKey := a.Payload["modifier_key"]
-	targetKey := a.Payload["target_card_key"]
-	if modifierKey == "" || targetKey == "" {
-		return errors.New("modifier_key and target_card_key required")
-	}
-	return nil
-}
-
-func validateModifyDeck(s *GameState, a UserAction) error {
-	// Shop-time action: allow anytime
-	op := a.Payload["operation"]
-	cardKey := a.Payload["card_key"]
-	if op == "" || cardKey == "" {
-		return errors.New("operation and card_key required")
 	}
 	return nil
 }

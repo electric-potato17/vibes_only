@@ -56,15 +56,15 @@ type Store interface {
 	// GetEventsFrom returns events with seq >= since, ordered by seq.
 	GetEventsFrom(ctx context.Context, gameID string, since int) ([]game.Event, error)
 
-	// ApplyAction performs an atomic read-validate-append for a game action.
-	// It replays the event log to get current state, validates the action,
-	// and if valid, appends the resulting event(s).
-	// Returns the new state and animation events produced by the new event(s).
+	// ApplyAction performs an atomic read-validate-append for a game event.
+	// It replays the event log to get current state, validates the event,
+	// and if valid, appends it to the log.
+	// Returns the new state and animation events produced by the new event.
 	// This replaces the lock-validate-append pattern in API handlers.
 	ApplyAction(
 		ctx context.Context,
 		gameID string,
-		action game.UserAction,
+		ev game.Event,
 	) (*game.GameState, []game.Event, error)
 
 	// ─── Deck Currency ────────────────────────────────────────────────────
@@ -101,6 +101,20 @@ type Store interface {
 	// SellCard sells one copy of a card from the deck's collection.
 	// Returns the coins earned.
 	SellCard(ctx context.Context, deckID, cardKey string) (int, error)
+
+	// ─── Street Merchant ──────────────────────────────────────────────────
+	// GetMerchantVisit generates a new merchant visit for the deck.
+	GetMerchantVisit(ctx context.Context, deckID string) (*MerchantVisit, error)
+
+	// ExecuteMerchantService runs a service from the current merchant visit.
+	// Returns the updated visit and the service result.
+	ExecuteMerchantService(ctx context.Context, deckID string, serviceIndex int) (*MerchantVisit, *ServiceResult, error)
+
+	// GetContacts returns purchased contacts for the deck.
+	GetContacts(ctx context.Context, deckID string) ([]string, error)
+
+	// BuyContact purchases a permanent contact for the deck.
+	BuyContact(ctx context.Context, deckID string, contactID string) error
 }
 
 // ─── Data Types ────────────────────────────────────────────────────────────
@@ -120,6 +134,9 @@ type DeckMeta struct {
 	Collection      map[string]int `json:"collection"`         // owned cards for this deck
 	MatchmakingElo  int            `json:"matchmaking_elo"`    // for matchmaking
 	MatchesPlayed   int            `json:"matches_played"`     // number of games played with this deck
+	MerchantVisits  int            `json:"merchant_visits"`    // number of merchant visits for deterministic seed
+	Contacts        []string       `json:"contacts"`           // purchased merchant contacts
+	CurrentMerchant *MerchantVisit `json:"-"`                  // active merchant visit (not persisted)
 	CreatedAt       string         `json:"created_at"`
 	UpdatedAt       string         `json:"updated_at"`
 }
@@ -147,6 +164,130 @@ type PackInfo struct {
 
 // ErrWrongPassword is returned when password verification fails.
 var ErrWrongPassword = errors.New("wrong password")
+
+// ─── Street Merchant System ────────────────────────────────────────────────────
+
+type MerchantType string
+
+const (
+	MerchantPeddler   MerchantType = "peddler"
+	MerchantScavenger MerchantType = "scavenger"
+	MerchantBlesser   MerchantType = "blesser"
+	MerchantFence     MerchantType = "fence"
+	MerchantCurio     MerchantType = "curio"
+	MerchantGambler   MerchantType = "gambler"
+)
+
+type MerchantServiceType string
+
+const (
+	ServiceBuyCard        MerchantServiceType = "buy_card"
+	ServiceSellFromDeck   MerchantServiceType = "sell_from_deck"
+	ServiceBlessCard      MerchantServiceType = "bless_card"
+	ServiceBuyRare        MerchantServiceType = "buy_rare"
+	ServiceBuyModifier    MerchantServiceType = "buy_modifier"
+	ServiceBuyMystery     MerchantServiceType = "buy_mystery"
+	ServiceBuyPack        MerchantServiceType = "buy_pack"
+)
+
+type MerchantVisit struct {
+	DeckID    string            `json:"deck_id"`
+	Type      MerchantType      `json:"type"`
+	Name      string            `json:"name"`
+	Dialogue  string            `json:"dialogue"`
+	Services  []MerchantService `json:"services"`
+	Seed      uint64            `json:"seed"`
+}
+
+type MerchantService struct {
+	Type        MerchantServiceType `json:"type"`
+	Cost        int                 `json:"cost"`
+	Description string              `json:"description"`
+	BlessPool   []string            `json:"bless_pool,omitempty"` // for bless_card
+	PackType    string              `json:"pack_type,omitempty"`  // for buy_pack
+}
+
+type ServiceResult struct {
+	Success      bool     `json:"success"`
+	Message      string   `json:"message"`
+	CoinsChange  int      `json:"coins_change"`
+	CardsGained  []string `json:"cards_gained,omitempty"`
+	CardSold     string   `json:"card_sold,omitempty"`
+	CardBlessed  string   `json:"card_blessed,omitempty"`
+	ModifierUsed string   `json:"modifier_used,omitempty"`
+}
+
+type MerchantContact struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Cost        int      `json:"cost"`
+	Description string   `json:"description"`
+	Requires    []string `json:"requires,omitempty"`
+	Effect      string   `json:"effect"` // "merchant_weight", "discount", "blessing_control", etc.
+}
+
+var merchantNames = map[MerchantType][]string{
+	MerchantPeddler:   {"Old Pete", "Wandering Will", "Merchant Mae", "Trader Tom"},
+	MerchantScavenger: {"Three-Finger Jack", "Rag-Picker Roy", "Scrap Sally", "Junker Jim"},
+	MerchantBlesser:   {"Sister Mercy", "Old Seer", "Blessed Bart", "Mystic Moira"},
+	MerchantFence:     {"Shady Sam", "Quick-Fingers Quinn", "Back-Alley Ben", "Silent Sal"},
+	MerchantCurio:     {"Professor Peculiar", "Curious Carla", "Oddity Ollie", "Whimsy Wes"},
+	MerchantGambler:   {"Lucky Lou", "Dicey Dan", "Riverboat Rita", "High-Stakes Hank"},
+}
+
+var merchantDialogues = map[MerchantType][]string{
+	MerchantPeddler:   {"Cards for coin, friend!", "Fresh stock, just arrived!", "You won't find better prices this side of the river."},
+	MerchantScavenger: {"Trash? I'll take it off your hands... for a fee.", "One man's junk, another's treasure — I'm the other.", "Got dead weight in your deck? I'll lighten the load."},
+	MerchantBlesser:   {"A touch of fortune for the faithful.", "The cards whisper... I listen.", "Blessings come to those who pay the tithe."},
+	MerchantFence:     {"Hot goods, no questions asked.", "Fell off a wagon, if you catch my drift.", "Rare finds for discerning buyers."},
+	MerchantCurio:     {"Oddities and curiosities, step right up!", "The strange, the rare, the inexplicable — all here.", "You look like someone who appreciates the... unusual."},
+	MerchantGambler:   {"Feeling lucky, friend?", "Fortune favors the bold... and the wealthy.", "Roll the dice, take a chance!"},
+}
+
+var contactCatalog = []MerchantContact{
+	{
+		ID:          "contact_fence",
+		Name:        "Fence Connection",
+		Cost:        200,
+		Description: "The Fence visits twice as often.",
+		Effect:      "merchant_weight:fence:2.0",
+	},
+	{
+		ID:          "contact_blesser",
+		Name:        "Blesser Connection",
+		Cost:        200,
+		Description: "The Blesser visits twice as often.",
+		Effect:      "merchant_weight:blesser:2.0",
+	},
+	{
+		ID:          "contact_scavenger",
+		Name:        "Scavenger Connection",
+		Cost:        150,
+		Description: "The Scavenger visits twice as often.",
+		Effect:      "merchant_weight:scavenger:2.0",
+	},
+	{
+		ID:          "discount_all",
+		Name:        "Merchant's Guild",
+		Cost:        300,
+		Description: "All merchant prices reduced by 20%.",
+		Effect:      "discount:0.8",
+	},
+	{
+		ID:          "extra_service",
+		Name:        "Extended Wares",
+		Cost:        250,
+		Description: "Merchants offer one additional service.",
+		Effect:      "extra_service:1",
+	},
+	{
+		ID:          "blessing_control",
+		Name:        "Guided Blessing",
+		Cost:        300,
+		Description: "Blesser lets you choose which card to bless.",
+		Effect:      "blessing_control:true",
+	},
+}
 
 // packCatalog defines the available booster packs (shared across implementations).
 var packCatalog = []PackInfo{
@@ -200,48 +341,139 @@ func cardSellValue(key string) int {
 	}
 }
 
-// userActionToEvent converts a validated user action into the engine event.
-func userActionToEvent(action game.UserAction) *game.Event {
-	switch action.Type {
-	case game.UserActionPlayCard:
-		p := map[string]any{"hand_index": action.Payload["hand_index"]}
-		// Include hand_order if provided for sequencing triggers
-		if order, ok := action.Payload["hand_order"]; ok {
-			p["hand_order"] = order
-		}
-		return &game.Event{
-			Type:    game.EventBeforeCardPlayed,
-			Player:  action.Player,
-			Detail:  "play_card",
-			Payload: p,
-		}
-	case game.UserActionEndTurn:
-		return &game.Event{
-			Type:   game.EventTurnEnd,
-			Player: action.Player,
-			Detail: "end_turn",
-		}
-	case game.UserActionDiscardHandCard:
-		return &game.Event{
-			Type:    game.EventBeforeDiscard,
-			Player:  action.Player,
-			Detail:  "discard",
-			Payload: map[string]any{"hand_index": action.Payload["hand_index"]},
-		}
-	case game.UserActionApplyModifier:
-		return &game.Event{
-			Type:    game.EventModifierApplied,
-			Player:  action.Player,
-			Detail:  "apply_modifier",
-			Payload: map[string]any{"modifier_key": action.Payload["modifier_key"], "target_card_key": action.Payload["target_card_key"]},
-		}
-	case game.UserActionModifyDeck:
-		return &game.Event{
-			Type:    "deck_modified",
-			Player:  action.Player,
-			Detail:  "modify_deck",
-			Payload: map[string]any{"operation": action.Payload["operation"], "card_key": action.Payload["card_key"], "new_card_key": action.Payload["new_card_key"]},
+// rollMerchantType rolls a merchant type based on weights using the provided RNG.
+func rollMerchantType(weights map[MerchantType]float64, rng *game.XorShift64) MerchantType {
+	var total float64
+	for _, w := range weights {
+		total += w
+	}
+	r := float64(rng.Next()) / float64(^uint64(0)) * total
+	var cum float64
+	for t, w := range weights {
+		cum += w
+		if r <= cum {
+			return t
 		}
 	}
-	return nil
+	return MerchantPeddler
 }
+
+// generateServices generates services for a merchant type based on contacts and RNG.
+func generateServices(mType MerchantType, contacts []string, rng *game.XorShift64) []MerchantService {
+	var services []MerchantService
+
+	switch mType {
+	case MerchantPeddler:
+		count := 2 + rng.IntN(2)
+		for i := 0; i < count; i++ {
+			cost := 10 + rng.IntN(40)
+			services = append(services, MerchantService{
+				Type:        ServiceBuyCard,
+				Cost:        cost,
+				Description: "Random unit card",
+			})
+		}
+		if rng.IntN(3) == 0 {
+			packTypes := []string{"basic", "premium"}
+			packType := packTypes[rng.IntN(len(packTypes))]
+			packCost := 50
+			if packType == "premium" {
+				packCost = 150
+			}
+			services = append(services, MerchantService{
+				Type:        ServiceBuyPack,
+				Cost:        packCost,
+				Description: packType + " booster pack",
+				PackType:    packType,
+			})
+		}
+
+	case MerchantScavenger:
+		cost := 5 + rng.IntN(15)
+		services = append(services, MerchantService{
+			Type:        ServiceSellFromDeck,
+			Cost:        cost,
+			Description: "Draw 3 from deck, sell 1",
+		})
+
+	case MerchantBlesser:
+		cost := 30 + rng.IntN(50)
+		blessPool := []string{"mod_plus1", "mod_copy", "mod_reroll"}
+		services = append(services, MerchantService{
+			Type:        ServiceBlessCard,
+			Cost:        cost,
+			Description: "Bless a random owned card",
+			BlessPool:   blessPool,
+		})
+
+	case MerchantFence:
+		cost := 80 + rng.IntN(70)
+		services = append(services, MerchantService{
+			Type:        ServiceBuyRare,
+			Cost:        cost,
+			Description: "Guaranteed rare unit",
+		})
+		if rng.IntN(2) == 0 {
+			cost2 := 15 + rng.IntN(35)
+			services = append(services, MerchantService{
+				Type:        ServiceBuyCard,
+				Cost:        cost2,
+				Description: "Random unit",
+			})
+		}
+		if rng.IntN(3) == 0 {
+			services = append(services, MerchantService{
+				Type:        ServiceBuyPack,
+				Cost:        100,
+				Description: "Modifier booster pack",
+				PackType:    "modifier",
+			})
+		}
+
+	case MerchantCurio:
+		cost := 15 + rng.IntN(25)
+		services = append(services, MerchantService{
+			Type:        ServiceBuyModifier,
+			Cost:        cost,
+			Description: "Random modifier",
+		})
+		if rng.IntN(2) == 0 {
+			cost2 := 20
+			services = append(services, MerchantService{
+				Type:        ServiceBuyMystery,
+				Cost:        cost2,
+				Description: "Mystery card (any pool)",
+			})
+		}
+		if rng.IntN(2) == 0 {
+			services = append(services, MerchantService{
+				Type:        ServiceBuyPack,
+				Cost:        150,
+				Description: "Premium booster pack",
+				PackType:    "premium",
+			})
+		}
+
+	case MerchantGambler:
+		count := 1 + rng.IntN(2)
+		for i := 0; i < count; i++ {
+			cost := 15 + rng.IntN(20)
+			services = append(services, MerchantService{
+				Type:        ServiceBuyMystery,
+				Cost:        cost,
+				Description: "Mystery card (any pool)",
+			})
+		}
+		if rng.IntN(3) == 0 {
+			services = append(services, MerchantService{
+				Type:        ServiceBuyPack,
+				Cost:        50,
+				Description: "Basic booster pack",
+				PackType:    "basic",
+			})
+		}
+	}
+
+	return services
+}
+

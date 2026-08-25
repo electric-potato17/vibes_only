@@ -3,48 +3,56 @@
     "name": "Farmer",
     "score": 2,
     "duration": 1,
+    "color": "green",
     "description": "A humble farmer who works the land"
   },
   "knight": {
     "name": "Knight",
     "score": 3,
     "duration": 1,
+    "color": "red",
     "description": "A brave warrior with sword and shield"
   },
   "red_ally": {
     "name": "Red Ally",
     "score": 0,
     "duration": 1,
+    "color": "red",
     "description": "Whenever a card is played, gain 1 score. Chain-trigger test card."
   },
   "red_ally_score": {
     "name": "Red Ally +1",
     "score": 0,
     "duration": 1,
+    "color": "red",
     "description": "Whenever any score is gained, gain 1 more. Multi-step chain test card."
   },
   "salvager": {
     "name": "Salvager",
     "score": 0,
     "duration": 1,
+    "color": "blue",
     "description": "Whenever a card is discarded, draw one."
   },
   "end_turn_witness": {
     "name": "Witness: Turn End",
     "score": 0,
     "duration": 5,
+    "color": "",
     "description": "Validation card — proves EventTurnEnd fires."
   },
   "discard_witness": {
     "name": "Witness: Discard",
     "score": 0,
     "duration": 5,
+    "color": "",
     "description": "Validation card — proves EventBeforeDiscard fires."
   },
   "draw_witness": {
     "name": "Witness: Draw",
     "score": 0,
     "duration": 5,
+    "color": "",
     "description": "Validation card — proves EventCardDrawn fires."
   },
 
@@ -52,42 +60,49 @@
     "name": "Chain Starter",
     "score": 0,
     "duration": 3,
+    "color": "red",
     "description": "When played, triggers a score gain chain. Tests multi-step chain triggers."
   },
   "test_chain_reactor": {
     "name": "Chain Reactor",
     "score": 0,
     "duration": 3,
+    "color": "red",
     "description": "When score is gained, deal 1 damage to opponent. Tests chain propagation."
   },
   "test_draw_on_discard": {
     "name": "Discard Draw",
     "score": 0,
     "duration": 3,
+    "color": "blue",
     "description": "When any card is discarded, draw 2 cards. Tests EventDrawGained chain."
   },
   "test_board_scorer": {
     "name": "Board Scorer",
     "score": 2,
     "duration": 5,
+    "color": "green",
     "description": "At turn end, gains score equal to cards on your board. Tests board counting."
   },
   "test_hand_scorer": {
     "name": "Hand Scorer",
     "score": 1,
     "duration": 3,
+    "color": "blue",
     "description": "At turn end, gains score equal to cards in your hand. Tests hand counting."
   },
   "test_explosive": {
     "name": "Explosive",
     "score": 0,
     "duration": 2,
+    "color": "red",
     "description": "When played, discards a random card from hand. Tests discard chain."
   },
   "test_sacrifice": {
     "name": "Sacrifice",
     "score": 0,
     "duration": 3,
+    "color": "purple",
     "description": "When played, destroy a friendly card on board to gain 3 score. Tests board removal."
   },
 
@@ -95,24 +110,64 @@
     "name": "Enhance +1",
     "score": 0,
     "duration": 0,
+    "color": "purple",
     "description": "Modifier: Apply to a card in your deck to permanently increase its score by 1."
   },
   "mod_delete": {
     "name": "Remove Card",
     "score": 0,
     "duration": 0,
+    "color": "purple",
     "description": "Modifier: Apply to a card in your deck to permanently remove it from your deck."
   },
   "mod_copy": {
     "name": "Duplicate Card",
     "score": 0,
     "duration": 0,
+    "color": "purple",
     "description": "Modifier: Apply to a card in your deck to add a copy of it to your deck."
   },
   "mod_reroll": {
     "name": "Reroll Card",
     "score": 0,
     "duration": 0,
+    "color": "purple",
     "description": "Modifier: Apply to a card in your deck to transform it into a random card from the pool."
+  },
+
+  "gardener": {
+    "name": "Gardener",
+    "score": 1,
+    "duration": 3,
+    "color": "green",
+    "description": "At turn end, gain 1 score for each farmer on your board. V0 turn_right_green inspired."
+  },
+  "veteran": {
+    "name": "Veteran",
+    "score": 2,
+    "duration": 1,
+    "color": "red",
+    "description": "When played, gain 1 score for each knight in your discard pile. V0 all_green_plus_one inspired."
+  },
+  "coach": {
+    "name": "Coach",
+    "score": 1,
+    "duration": 1,
+    "color": "blue",
+    "description": "When played, draw 1 card. V0 buff_left_green inspired."
+  },
+  "farmer_lord": {
+    "name": "Farmer Lord",
+    "score": 1,
+    "duration": 3,
+    "color": "green",
+    "description": "At turn end, if you have 3+ farmers on board, gain +3 score. Tests conditional board counting."
+  },
+  "modifier_magnet": {
+    "name": "Modifier Magnet",
+    "score": 1,
+    "duration": 3,
+    "color": "purple",
+    "description": "When a modifier is applied to any card, this gains +2 score. Tests modifier chain trigger."
   }
 }

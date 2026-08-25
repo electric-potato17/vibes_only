@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"os"
 	"strconv"
 	"sync"
 
@@ -18,25 +20,61 @@ import (
 // invoke them as a unit. The per-game lock is stored in a sync.Map so the
 // lookup never touches the package mutex — avoiding the lock-in-lock
 // deadlock that a plain map would cause.
+// merchantPools holds card pools for merchant services, loaded from merchant_pools.json
+type merchantPools struct {
+	BuyCardUnits   []string `json:"buy_card_units"`
+	BuyRareUnits   []string `json:"buy_rare_units"`
+	BuyModifier    []string `json:"buy_modifier"`
+	BuyMysteryAll  []string `json:"buy_mystery_all"`
+}
+
 type MemoryStore struct {
-	mu        sync.Mutex
-	players   map[string]*Player
-	decks     map[string]*DeckMeta
-	games     map[string]*GameMeta
-	events    map[string][]game.Event
-	gameLocks sync.Map                  // gameID -> *sync.Mutex
-	packRNG   *packRNG                  // deterministic RNG for pack opening
+	mu           sync.Mutex
+	players      map[string]*Player
+	decks        map[string]*DeckMeta
+	games        map[string]*GameMeta
+	events       map[string][]game.Event
+	gameLocks    sync.Map                   // gameID -> *sync.Mutex
+	packRNG      *game.XorShift64           // deterministic RNG for pack opening
+	merchantPools *merchantPools
 }
 
 // NewMemoryStore returns a ready-to-use MemoryStore.
 func NewMemoryStore() *MemoryStore {
+	pools := loadMerchantPools()
 	return &MemoryStore{
-		players: make(map[string]*Player),
-		decks:   make(map[string]*DeckMeta),
-		games:   make(map[string]*GameMeta),
-		events:  make(map[string][]game.Event),
-		packRNG: newPackRNG(12345), // deterministic seed for pack opening
+		players:       make(map[string]*Player),
+		decks:         make(map[string]*DeckMeta),
+		games:         make(map[string]*GameMeta),
+		events:        make(map[string][]game.Event),
+		packRNG:       game.NewXorShift64(12345), // deterministic seed for pack opening
+		merchantPools: pools,
 	}
+}
+
+// loadMerchantPools loads card pools from merchant_pools.json
+func loadMerchantPools() *merchantPools {
+	data, err := os.ReadFile("merchant_pools.json")
+	if err != nil {
+		// Fallback to defaults if file not found
+		return &merchantPools{
+			BuyCardUnits:  []string{"farmer", "knight", "red_ally", "salvager", "gardener", "veteran", "coach", "farmer_lord", "modifier_magnet"},
+			BuyRareUnits:  []string{"gardener", "veteran", "farmer_lord", "salvager", "red_ally", "coach", "modifier_magnet"},
+			BuyModifier:   []string{"mod_plus1", "mod_delete", "mod_copy", "mod_reroll"},
+			BuyMysteryAll: []string{"farmer", "knight", "red_ally", "salvager", "gardener", "veteran", "coach", "farmer_lord", "modifier_magnet", "mod_plus1", "mod_delete", "mod_copy", "mod_reroll"},
+		}
+	}
+	var pools merchantPools
+	if err := json.Unmarshal(data, &pools); err != nil {
+		// Fallback on parse error
+		return &merchantPools{
+			BuyCardUnits:  []string{"farmer", "knight", "red_ally", "salvager", "gardener", "veteran", "coach", "farmer_lord", "modifier_magnet"},
+			BuyRareUnits:  []string{"gardener", "veteran", "farmer_lord", "salvager", "red_ally", "coach", "modifier_magnet"},
+			BuyModifier:   []string{"mod_plus1", "mod_delete", "mod_copy", "mod_reroll"},
+			BuyMysteryAll: []string{"farmer", "knight", "red_ally", "salvager", "gardener", "veteran", "coach", "farmer_lord", "modifier_magnet", "mod_plus1", "mod_delete", "mod_copy", "mod_reroll"},
+		}
+	}
+	return &pools
 }
 
 // Close is a no-op for MemoryStore. Exists to satisfy the Store interface.
@@ -237,27 +275,30 @@ func (s *MemoryStore) GetEventsFrom(ctx context.Context, gameID string, since in
 	return out, nil
 }
 
-// ApplyAction performs an atomic read-validate-append for a game action.
+// ApplyAction performs an atomic read-validate-append for a game event.
 // It holds the per-game lock across the entire operation to ensure no
 // concurrent modifications can cause conflicts.
 func (s *MemoryStore) ApplyAction(
 	ctx context.Context,
 	gameID string,
-	action game.UserAction,
+	ev game.Event,
 ) (*game.GameState, []game.Event, error) {
 	// Get the per-game lock
 	gl := s.lockForGame(gameID)
 	gl.Lock()
 	defer gl.Unlock()
 
-	// Get game metadata
+	// Get game metadata (protected by s.mu)
+	s.mu.Lock()
 	g, ok := s.games[gameID]
 	if !ok {
+		s.mu.Unlock()
 		return nil, nil, fmt.Errorf("game %s not found", gameID)
 	}
 
-	// Get current events
+	// Get current events (protected by s.mu)
 	events := s.events[gameID]
+	s.mu.Unlock()
 
 	// Replay to get current state
 	var initial *game.GameState
@@ -283,25 +324,19 @@ func (s *MemoryStore) ApplyAction(
 	}
 	game.ProcessAll(initial, events)
 
-	// Validate the action
-	if err := game.ValidateAction(initial, action); err != nil {
+	// Validate the event
+	if err := game.ValidateEvent(initial, ev); err != nil {
 		return nil, nil, err
-	}
-
-	// Convert action to event
-	newEvent := userActionToEvent(action)
-	if newEvent == nil {
-		return nil, nil, fmt.Errorf("failed to build event for action: %s", action.Type)
 	}
 
 	// Append the event
 	s.mu.Lock()
-	newEvent.Seq = len(s.events[gameID])
-	s.events[gameID] = append(s.events[gameID], *newEvent)
+	ev.Seq = len(s.events[gameID])
+	s.events[gameID] = append(s.events[gameID], ev)
 	s.mu.Unlock()
 
 	// Process the new event to get animation events
-	animEvents := game.ProcessAll(initial, []game.Event{*newEvent})
+	animEvents := game.ProcessAll(initial, []game.Event{ev})
 
 	// Handle game over side effects
 	if initial.Phase == game.PhaseGameOver {
@@ -426,34 +461,6 @@ func (s *MemoryStore) SaveDeckCollection(ctx context.Context, deckID string, car
 
 // ─── Shop ────────────────────────────────────────────────────────────────
 
-// packRNG is a simple xorshift64 RNG for deterministic pack opening.
-type packRNG struct {
-	state uint64
-}
-
-func newPackRNG(seed uint64) *packRNG {
-	if seed == 0 {
-		seed = 1
-	}
-	return &packRNG{state: seed}
-}
-
-func (r *packRNG) next() uint64 {
-	r.state ^= r.state << 13
-	r.state ^= r.state >> 7
-	r.state ^= r.state << 17
-	if r.state == 0 {
-		r.state = 1
-	}
-	return r.state
-}
-
-func (r *packRNG) intn(n int) int {
-	if n <= 0 {
-		return 0
-	}
-	return int(r.next() % uint64(n))
-}
 
 // GetPackCatalog returns the available pack types.
 func (s *MemoryStore) GetPackCatalog(ctx context.Context) ([]PackInfo, error) {
@@ -496,7 +503,7 @@ func (s *MemoryStore) OpenPack(ctx context.Context, deckID, packType string) ([]
 	// Draw cards from the pack's pool
 	obtained := make([]string, pack.CardCount)
 	for i := 0; i < pack.CardCount; i++ {
-		idx := s.packRNG.intn(len(pack.Pool))
+		idx := s.packRNG.IntN(len(pack.Pool))
 		obtained[i] = pack.Pool[idx]
 	}
 
@@ -578,4 +585,452 @@ func (s *MemoryStore) UpdateDeckElo(ctx context.Context, deckID string, delta in
 	d.MatchesPlayed++
 
 	return nil
+}
+
+// ─── Street Merchant ────────────────────────────────────────────────────────────
+
+func (s *MemoryStore) GetMerchantVisit(ctx context.Context, deckID string) (*MerchantVisit, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	d, ok := s.decks[deckID]
+	if !ok {
+		return nil, fmt.Errorf("deck %s not found", deckID)
+	}
+
+	// Generate deterministic seed for this visit: deckID + visit counter
+	visitSeed := game.SimpleHash(deckID, fmt.Sprintf("%d", d.MerchantVisits))
+	d.MerchantVisits++
+	rng := game.NewXorShift64(visitSeed)
+
+	// Get contacts to modify weights
+	contacts := d.Contacts
+	if contacts == nil {
+		contacts = []string{}
+	}
+
+	// Base weights
+	weights := map[MerchantType]float64{
+		MerchantPeddler:   0.30,
+		MerchantScavenger: 0.15,
+		MerchantBlesser:   0.15,
+		MerchantFence:     0.15,
+		MerchantCurio:     0.15,
+		MerchantGambler:   0.10,
+	}
+
+	// Apply contact modifiers
+	for _, c := range contacts {
+		switch c {
+		case "contact_fence":
+			weights[MerchantFence] *= 2.0
+		case "contact_blesser":
+			weights[MerchantBlesser] *= 2.0
+		case "contact_scavenger":
+			weights[MerchantScavenger] *= 2.0
+		case "discount_all":
+			// Handled in service cost calculation
+		case "extra_service":
+			// Handled in service generation
+		}
+	}
+
+	// Roll merchant type
+	merchantType := rollMerchantType(weights, rng)
+
+	// Pick name and dialogue
+	name := merchantNames[merchantType][rng.IntN(len(merchantNames[merchantType]))]
+	dialogue := merchantDialogues[merchantType][rng.IntN(len(merchantDialogues[merchantType]))]
+
+	// Generate services
+	services := generateServices(merchantType, contacts, rng)
+
+	// Apply extra_service contact
+	hasExtra := false
+	for _, c := range contacts {
+		if c == "extra_service" {
+			hasExtra = true
+			break
+		}
+	}
+	if hasExtra && len(services) < 4 {
+		// Add one more service of same type
+		services = append(services, generateServices(merchantType, contacts, rng)...)
+	}
+
+	visit := &MerchantVisit{
+		DeckID:   deckID,
+		Type:     merchantType,
+		Name:     name,
+		Dialogue: dialogue,
+		Services: services,
+		Seed:     visitSeed,
+	}
+
+	// Store current visit on deck for ExecuteMerchantService
+	d.CurrentMerchant = visit
+	s.decks[deckID] = d
+
+	return visit, nil
+}
+
+func (s *MemoryStore) GetMerchantVisitCopy(ctx context.Context, deckID string) (*MerchantVisit, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	d, ok := s.decks[deckID]
+	if !ok {
+		return nil, fmt.Errorf("deck %s not found", deckID)
+	}
+
+	if d.CurrentMerchant == nil {
+		return nil, fmt.Errorf("no active merchant visit")
+	}
+
+	// Return a copy so callers can compare before/after
+	orig := d.CurrentMerchant
+	visitCopy := *orig
+	visitCopy.Services = make([]MerchantService, len(orig.Services))
+	copy(visitCopy.Services, orig.Services)
+	return &visitCopy, nil
+}
+
+func (s *MemoryStore) ExecuteMerchantService(ctx context.Context, deckID string, serviceIndex int) (*MerchantVisit, *ServiceResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	d, ok := s.decks[deckID]
+	if !ok {
+		return nil, nil, fmt.Errorf("deck %s not found", deckID)
+	}
+
+	visit := d.CurrentMerchant
+	if visit == nil {
+		return nil, nil, fmt.Errorf("no active merchant visit")
+	}
+
+	if serviceIndex < 0 || serviceIndex >= len(visit.Services) {
+		return nil, nil, fmt.Errorf("invalid service index")
+	}
+
+	service := visit.Services[serviceIndex]
+
+	// Apply discount_all contact
+	cost := service.Cost
+	for _, c := range d.Contacts {
+		if c == "discount_all" {
+			cost = int(float64(cost) * 0.8)
+			break
+		}
+	}
+
+	// Check coins
+	coins := d.Coins
+	if coins < cost {
+		return visit, &ServiceResult{
+			Success: false,
+			Message: fmt.Sprintf("Not enough coins: need %d, have %d", cost, coins),
+		}, nil
+	}
+
+	// Execute service
+	var result *ServiceResult
+	switch service.Type {
+	case ServiceBuyCard:
+		result = s.executeBuyCard(ctx, deckID, cost, game.NewXorShift64(visit.Seed + uint64(serviceIndex)))
+	case ServiceSellFromDeck:
+		result = s.executeSellFromDeck(ctx, deckID, cost, game.NewXorShift64(visit.Seed + uint64(serviceIndex)))
+	case ServiceBlessCard:
+		result = s.executeBlessCard(ctx, deckID, cost, service.BlessPool, game.NewXorShift64(visit.Seed + uint64(serviceIndex)))
+	case ServiceBuyRare:
+		result = s.executeBuyRare(ctx, deckID, cost, game.NewXorShift64(visit.Seed + uint64(serviceIndex)))
+	case ServiceBuyModifier:
+		result = s.executeBuyModifier(ctx, deckID, cost, game.NewXorShift64(visit.Seed + uint64(serviceIndex)))
+	case ServiceBuyMystery:
+		result = s.executeBuyMystery(ctx, deckID, cost, game.NewXorShift64(visit.Seed + uint64(serviceIndex)))
+	case ServiceBuyPack:
+		result = s.executeBuyPack(ctx, deckID, cost, service.PackType, game.NewXorShift64(visit.Seed + uint64(serviceIndex)))
+	default:
+		return visit, &ServiceResult{Success: false, Message: "Unknown service type"}, nil
+	}
+
+	// Deduct coins
+	d.Coins -= cost
+
+	// Service consumes the slot (can't buy same service twice) — modify slice in place
+	copy(visit.Services[serviceIndex:], visit.Services[serviceIndex+1:])
+	visit.Services = visit.Services[:len(visit.Services)-1]
+	d.CurrentMerchant = visit
+	s.decks[deckID] = d
+
+	return visit, result, nil
+}
+
+func (s *MemoryStore) GetContacts(ctx context.Context, deckID string) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	d, ok := s.decks[deckID]
+	if !ok {
+		return nil, fmt.Errorf("deck %s not found", deckID)
+	}
+
+	if d.Contacts == nil {
+		return []string{}, nil
+	}
+	contacts := make([]string, len(d.Contacts))
+	copy(contacts, d.Contacts)
+	return contacts, nil
+}
+
+func (s *MemoryStore) BuyContact(ctx context.Context, deckID string, contactID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	d, ok := s.decks[deckID]
+	if !ok {
+		return fmt.Errorf("deck %s not found", deckID)
+	}
+
+	// Find contact in catalog
+	var contact *MerchantContact
+	for i := range contactCatalog {
+		if contactCatalog[i].ID == contactID {
+			contact = &contactCatalog[i]
+			break
+		}
+	}
+	if contact == nil {
+		return fmt.Errorf("unknown contact: %s", contactID)
+	}
+
+	// Check if already owned
+	for _, c := range d.Contacts {
+		if c == contactID {
+			return fmt.Errorf("contact already owned")
+		}
+	}
+
+	// Check prerequisites
+	for _, req := range contact.Requires {
+		hasReq := false
+		for _, owned := range d.Contacts {
+			if owned == req {
+				hasReq = true
+				break
+			}
+		}
+		if !hasReq {
+			return fmt.Errorf("prerequisite not met: %s", req)
+		}
+	}
+
+	// Check coins (read directly to avoid deadlock)
+	coins := d.Coins
+	if coins < contact.Cost {
+		return fmt.Errorf("not enough coins: need %d, have %d", contact.Cost, coins)
+	}
+
+	// Deduct coins directly
+	d.Coins -= contact.Cost
+	if d.Contacts == nil {
+		d.Contacts = []string{}
+	}
+	d.Contacts = append(d.Contacts, contactID)
+	s.decks[deckID] = d
+
+	return nil
+}
+
+// ─── Service executions ────────────────────────────────────────────────────────
+
+func (s *MemoryStore) executeBuyCard(ctx context.Context, deckID string, cost int, rng *game.XorShift64) *ServiceResult {
+	d := s.decks[deckID]
+	units := s.merchantPools.BuyCardUnits
+	card := units[rng.IntN(len(units))]
+	d.Collection[card]++
+	d.Coins -= cost
+
+	return &ServiceResult{
+		Success:     true,
+		Message:     fmt.Sprintf("Purchased %s for %d💰", card, cost),
+		CoinsChange: -cost,
+		CardsGained: []string{card},
+	}
+}
+
+func (s *MemoryStore) executeSellFromDeck(ctx context.Context, deckID string, cost int, rng *game.XorShift64) *ServiceResult {
+	d := s.decks[deckID]
+
+	deckKeys := make([]string, 0)
+	for k, v := range d.Cards {
+		for i := 0; i < v; i++ {
+			deckKeys = append(deckKeys, k)
+		}
+	}
+
+	if len(deckKeys) == 0 {
+		d.Coins += cost
+		return &ServiceResult{Success: false, Message: "Deck is empty, cost refunded", CoinsChange: 0}
+	}
+
+	rng.Shuffle(len(deckKeys), func(i, j int) { deckKeys[i], deckKeys[j] = deckKeys[j], deckKeys[i] })
+	drawCount := 3
+	if len(deckKeys) < 3 {
+		drawCount = len(deckKeys)
+	}
+	drawn := deckKeys[:drawCount]
+
+	soldCard := drawn[0]
+	sellValue := cardSellValue(soldCard)
+
+	newDeck := make(map[string]int)
+	for _, k := range deckKeys {
+		newDeck[k]++
+	}
+	newDeck[soldCard]--
+	if newDeck[soldCard] <= 0 {
+		delete(newDeck, soldCard)
+	}
+	d.Cards = newDeck
+	d.Coins += sellValue - cost
+
+	return &ServiceResult{
+		Success:     true,
+		Message:     fmt.Sprintf("Drew %d, sold %s for %d💰 (paid %d💰)", drawCount, soldCard, sellValue, cost),
+		CoinsChange: sellValue - cost,
+		CardSold:    soldCard,
+		CardsGained: drawn[1:],
+	}
+}
+
+func (s *MemoryStore) executeBlessCard(ctx context.Context, deckID string, cost int, blessPool []string, rng *game.XorShift64) *ServiceResult {
+	d := s.decks[deckID]
+	collection := d.Collection
+	if len(collection) == 0 {
+		d.Coins += cost
+		return &ServiceResult{Success: false, Message: "No cards to bless, cost refunded", CoinsChange: 0}
+	}
+
+	var cards []string
+	for k, v := range collection {
+		for i := 0; i < v; i++ {
+			cards = append(cards, k)
+		}
+	}
+	if len(cards) == 0 {
+		d.Coins += cost
+		return &ServiceResult{Success: false, Message: "No cards to bless, cost refunded", CoinsChange: 0}
+	}
+
+	target := cards[rng.IntN(len(cards))]
+	modifier := blessPool[rng.IntN(len(blessPool))]
+
+	collection[target]--
+	if collection[target] <= 0 {
+		delete(collection, target)
+	}
+	collection[modifier]++
+	d.Collection = collection
+	d.Coins -= cost
+
+	return &ServiceResult{
+		Success:      true,
+		Message:      fmt.Sprintf("Blessed %s with %s!", target, modifier),
+		CoinsChange:  -cost,
+		CardBlessed:  target,
+		ModifierUsed: modifier,
+	}
+}
+
+func (s *MemoryStore) executeBuyRare(ctx context.Context, deckID string, cost int, rng *game.XorShift64) *ServiceResult {
+	d := s.decks[deckID]
+	rares := s.merchantPools.BuyRareUnits
+	card := rares[rng.IntN(len(rares))]
+	d.Collection[card]++
+	d.Coins -= cost
+
+	return &ServiceResult{
+		Success:     true,
+		Message:     fmt.Sprintf("Purchased rare %s for %d💰", card, cost),
+		CoinsChange: -cost,
+		CardsGained: []string{card},
+	}
+}
+
+func (s *MemoryStore) executeBuyModifier(ctx context.Context, deckID string, cost int, rng *game.XorShift64) *ServiceResult {
+	d := s.decks[deckID]
+	mods := s.merchantPools.BuyModifier
+	card := mods[rng.IntN(len(mods))]
+	d.Collection[card]++
+	d.Coins -= cost
+
+	return &ServiceResult{
+		Success:     true,
+		Message:     fmt.Sprintf("Purchased modifier %s for %d💰", card, cost),
+		CoinsChange: -cost,
+		CardsGained: []string{card},
+	}
+}
+
+func (s *MemoryStore) executeBuyMystery(ctx context.Context, deckID string, cost int, rng *game.XorShift64) *ServiceResult {
+	d := s.decks[deckID]
+	allCards := s.merchantPools.BuyMysteryAll
+	card := allCards[rng.IntN(len(allCards))]
+	d.Collection[card]++
+	d.Coins -= cost
+
+	return &ServiceResult{
+		Success:     true,
+		Message:     fmt.Sprintf("Mystery card: %s for %d💰", card, cost),
+		CoinsChange: -cost,
+		CardsGained: []string{card},
+	}
+}
+
+func (s *MemoryStore) executeBuyPack(ctx context.Context, deckID string, cost int, packType string, rng *game.XorShift64) *ServiceResult {
+	// Use the packRNG for deterministic pack opening
+	cards, err := s.openPackInternal(deckID, packType)
+	if err != nil {
+		return &ServiceResult{Success: false, Message: err.Error()}
+	}
+	d := s.decks[deckID]
+	d.Coins -= cost
+	return &ServiceResult{
+		Success:     true,
+		Message:     fmt.Sprintf("Opened %s pack: %d cards", packType, len(cards)),
+		CoinsChange: -cost,
+		CardsGained: cards,
+	}
+}
+
+// openPackInternal opens a pack without locking (caller must hold lock)
+func (s *MemoryStore) openPackInternal(deckID, packType string) ([]string, error) {
+	// Find pack
+	var pack *PackInfo
+	for i := range packCatalog {
+		if packCatalog[i].Type == packType {
+			pack = &packCatalog[i]
+			break
+		}
+	}
+	if pack == nil {
+		return nil, fmt.Errorf("unknown pack type: %s", packType)
+	}
+
+	d := s.decks[deckID]
+	if d.Coins < pack.Cost {
+		return nil, fmt.Errorf("not enough coins: have %d, need %d", d.Coins, pack.Cost)
+	}
+
+	// Use the deterministic pack RNG
+	var result []string
+	for i := 0; i < pack.CardCount; i++ {
+		idx := s.packRNG.Next() % uint64(len(pack.Pool))
+		result = append(result, pack.Pool[idx])
+	}
+	for _, c := range result {
+		d.Collection[c]++
+	}
+	return result, nil
 }

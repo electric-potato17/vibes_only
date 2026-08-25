@@ -13,6 +13,7 @@ type CardTemplate struct {
 	Name        string `json:"name"`
 	Score       int    `json:"score"`
 	Duration    int    `json:"duration"`
+	Color       string `json:"color"`
 	Description string `json:"description"`
 }
 
@@ -71,6 +72,7 @@ func LoadCards(path string) error {
 		Name        string `json:"name"`
 		Score       int    `json:"score"`
 		Duration    int    `json:"duration"`
+		Color       string `json:"color"`
 		Description string `json:"description"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
@@ -83,6 +85,7 @@ func LoadCards(path string) error {
 			Name:        tmpl.Name,
 			Score:       tmpl.Score,
 			Duration:    tmpl.Duration,
+			Color:       tmpl.Color,
 			Description: tmpl.Description,
 		}
 	}
@@ -116,7 +119,7 @@ func AllTemplates() map[string]*CardTemplate {
 // Each card's behavior lives next to its template definition.
 
 func init() {
-	RegisterAction("farmer", EventTurnEnd, func(ev Event, gs *GameState, self CardRef) *Action {
+	RegisterAction("farmer", EventCardPlayed, func(ev Event, gs *GameState, self CardRef) *Action {
 		card := gs.getCard(self)
 		if card == nil || card.Key != "farmer" {
 			return nil
@@ -135,7 +138,7 @@ func init() {
 	// red_ally: when ANY card is played, gain 1 score. Chain-trigger test —
 	// the ActionAddScore emits EventScoreGained, which other red_ally copies
 	// can listen to, demonstrating multi-step chain responses.
-	RegisterAction("red_ally", EventBeforeCardPlayed, func(ev Event, gs *GameState, self CardRef) *Action {
+	RegisterAction("red_ally", EventCardPlayed, func(ev Event, gs *GameState, self CardRef) *Action {
 		return &Action{
 			Type:    ActionAddScore,
 			Player:  self.Player,
@@ -146,7 +149,7 @@ func init() {
 	// red_ally_score: when ANY score is gained (including from another
 	// red_ally's chain), gain 1 more. Demonstrates chain depth > 1.
 	RegisterAction("red_ally_score", EventScoreGained, func(ev Event, gs *GameState, self CardRef) *Action {
-		amount := payloadInt(ev.Payload, "amount")
+		amount := PayloadInt(ev.Payload, "amount", 0)
 		if amount <= 0 {
 			return nil
 		}
@@ -190,7 +193,7 @@ func init() {
 	// These cards exercise specific mechanics for testing.
 
 	// test_chain_starter: when played, gains 2 score (triggering chain).
-	RegisterAction("test_chain_starter", EventBeforeCardPlayed, func(ev Event, gs *GameState, self CardRef) *Action {
+	RegisterAction("test_chain_starter", EventCardPlayed, func(ev Event, gs *GameState, self CardRef) *Action {
 		return &Action{
 			Type:    ActionAddScore,
 			Player:  self.Player,
@@ -200,7 +203,7 @@ func init() {
 
 	// test_chain_reactor: when any score is gained, deal 1 damage to opponent.
 	RegisterAction("test_chain_reactor", EventScoreGained, func(ev Event, gs *GameState, self CardRef) *Action {
-		amount := payloadInt(ev.Payload, "amount")
+		amount := PayloadInt(ev.Payload, "amount", 0)
 		if amount <= 0 {
 			return nil
 		}
@@ -256,7 +259,7 @@ func init() {
 	})
 
 	// test_explosive: when played, discards a random card from hand.
-	RegisterAction("test_explosive", EventBeforeCardPlayed, func(ev Event, gs *GameState, self CardRef) *Action {
+	RegisterAction("test_explosive", EventCardPlayed, func(ev Event, gs *GameState, self CardRef) *Action {
 		// Check if this is the explosive being played
 		card := gs.getCard(self)
 		if card == nil || card.Key != "test_explosive" {
@@ -273,7 +276,7 @@ func init() {
 	})
 
 	// test_sacrifice: when played, destroy a friendly card on board to gain 3 score.
-	RegisterAction("test_sacrifice", EventBeforeCardPlayed, func(ev Event, gs *GameState, self CardRef) *Action {
+	RegisterAction("test_sacrifice", EventCardPlayed, func(ev Event, gs *GameState, self CardRef) *Action {
 		// Check if this is the sacrifice being played
 		card := gs.getCard(self)
 		if card == nil || card.Key != "test_sacrifice" {
@@ -285,6 +288,165 @@ func init() {
 			Type:    ActionAddScore,
 			Player:  self.Player,
 			Payload: map[string]any{"amount": 3},
+		}
+	})
+
+	// ─── V0-Inspired Cards ────────────────────────────────────────────────
+
+	// gardener: at turn end, gain 1 score for each farmer on your board.
+	// Inspired by v0's "turn_right_green" effect (board-state conditional).
+	RegisterAction("gardener", EventTurnEnd, func(ev Event, gs *GameState, self CardRef) *Action {
+		card := gs.getCard(self)
+		if card == nil || card.Key != "gardener" {
+			return nil
+		}
+		// Count farmers on board
+		farmerCount := 0
+		for _, c := range gs.Player[self.Player].Board {
+			if c.Key == "farmer" {
+				farmerCount++
+			}
+		}
+		if farmerCount == 0 {
+			return nil
+		}
+		return &Action{
+			Type:    ActionAddScore,
+			Player:  self.Player,
+			Payload: map[string]any{"amount": farmerCount},
+		}
+	})
+
+	// veteran: when played, gain 1 score for each knight in your discard pile.
+	// Inspired by v0's "all_green_plus_one" effect (global buff).
+	RegisterAction("veteran", EventCardPlayed, func(ev Event, gs *GameState, self CardRef) *Action {
+		card := gs.getCard(self)
+		if card == nil || card.Key != "veteran" {
+			return nil
+		}
+		// Count knights in discard pile
+		knightCount := 0
+		for _, key := range gs.Discard {
+			if key == "knight" {
+				knightCount++
+			}
+		}
+		if knightCount == 0 {
+			return nil
+		}
+		return &Action{
+			Type:    ActionAddScore,
+			Player:  self.Player,
+			Payload: map[string]any{"amount": knightCount},
+		}
+	})
+
+	// coach: when played, draw 1 card.
+	// Inspired by v0's "buff_left_green" effect (buff next card).
+	RegisterAction("coach", EventCardPlayed, func(ev Event, gs *GameState, self CardRef) *Action {
+		card := gs.getCard(self)
+		if card == nil || card.Key != "coach" {
+			return nil
+		}
+		return &Action{
+			Type:    ActionDrawCard,
+			Player:  self.Player,
+			Payload: map[string]any{"amount": 1},
+		}
+	})
+
+	// farmer_lord: at turn end, if 3+ farmers on board, gain +3 score.
+	// From NEW_CARDS.md — tests conditional board counting.
+	RegisterAction("farmer_lord", EventTurnEnd, func(ev Event, gs *GameState, self CardRef) *Action {
+		card := gs.getCard(self)
+		if card == nil || card.Key != "farmer_lord" {
+			return nil
+		}
+		// Count farmers on board
+		farmerCount := 0
+		for _, c := range gs.Player[self.Player].Board {
+			if c.Key == "farmer" {
+				farmerCount++
+			}
+		}
+		if farmerCount < 3 {
+			return nil
+		}
+		return &Action{
+			Type:    ActionAddScore,
+			Player:  self.Player,
+			Payload: map[string]any{"amount": 3},
+		}
+	})
+
+	// modifier_magnet: when a modifier is applied to any card, gain +2 score.
+	// From NEW_CARDS.md — tests modifier chain trigger.
+	RegisterAction("modifier_magnet", EventModifierApplied, func(ev Event, gs *GameState, self CardRef) *Action {
+		card := gs.getCard(self)
+		if card == nil || card.Key != "modifier_magnet" {
+			return nil
+		}
+		return &Action{
+			Type:    ActionAddScore,
+			Player:  self.Player,
+			Payload: map[string]any{"amount": 2},
+		}
+	})
+
+	// ─── Default Color Combos ───────────────────────────────────────────────
+	// These fire when a player plays 3+ cards of the same color in one hand.
+
+	// combo_3_red: +3 score for playing 3+ red cards
+	RegisterCombo("combo_3_red", func(gs *GameState, player int, playedCards []CardInstance) *Action {
+		return &Action{
+			Type:    ActionAddScore,
+			Player:  player,
+			Payload: map[string]any{"amount": 3},
+		}
+	})
+
+	// combo_3_blue: draw 1 card for playing 3+ blue cards
+	RegisterCombo("combo_3_blue", func(gs *GameState, player int, playedCards []CardInstance) *Action {
+		return &Action{
+			Type:    ActionDrawCard,
+			Player:  player,
+			Payload: map[string]any{"amount": 1},
+		}
+	})
+
+	// combo_3_green: +1 score per green card played for playing 3+ green cards
+	RegisterCombo("combo_3_green", func(gs *GameState, player int, playedCards []CardInstance) *Action {
+		greenCount := 0
+		for _, c := range playedCards {
+			if c.Color == "green" {
+				greenCount++
+			}
+		}
+		if greenCount < 3 {
+			return nil
+		}
+		return &Action{
+			Type:    ActionAddScore,
+			Player:  player,
+			Payload: map[string]any{"amount": greenCount},
+		}
+	})
+
+	// combo_3_purple: +2 score for playing 3+ purple cards
+	RegisterCombo("combo_3_purple", func(gs *GameState, player int, playedCards []CardInstance) *Action {
+		return &Action{
+			Type:    ActionAddScore,
+			Player:  player,
+			Payload: map[string]any{"amount": 2},
+		}
+	})
+
+	// combo_3_yellow: +2 score for playing 3+ yellow cards (placeholder)
+	RegisterCombo("combo_3_yellow", func(gs *GameState, player int, playedCards []CardInstance) *Action {
+		return &Action{
+			Type:    ActionAddScore,
+			Player:  player,
+			Payload: map[string]any{"amount": 2},
 		}
 	})
 }

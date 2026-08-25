@@ -11,7 +11,7 @@ import (
 //
 // Action distribution:
 //   - 30% discard a random hand card (if hand > 2)
-//   - 40% play a random card from hand (if plays left)
+//   - 40% play 1-5 cards from hand (if hand > 0)
 //   - 30% end turn
 type StubProvider struct {
 	seed uint64
@@ -23,6 +23,13 @@ func NewStubProvider(seed uint64) *StubProvider {
 		seed: seed,
 		rng:  newXorShift64(seed),
 	}
+}
+
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
 }
 
 func (s *StubProvider) Decide(ctx context.Context, view StateView) (Decision, error) {
@@ -45,13 +52,18 @@ func (s *StubProvider) Decide(ctx context.Context, view StateView) (Decision, er
 			Type:    "discard_hand_card",
 			Payload: map[string]any{"hand_index": idx},
 		}, nil
-	case roll < 7 && you.PlaysUsed < you.MaxPlays && len(you.Hand) > 0:
-		idx := s.rng.intn(len(you.Hand))
+	case roll < 7 && len(you.Hand) > 0:
+		// Play up to 5 cards (or all if fewer)
+		numToPlay := s.rng.intn(min(5, len(you.Hand))) + 1
+		indices := make([]int, numToPlay)
+		for i := 0; i < numToPlay; i++ {
+			indices[i] = i
+		}
 		return Decision{
 			Turn:    turn,
 			Player:  player,
-			Type:    "play_card",
-			Payload: map[string]any{"hand_index": idx},
+			Type:    "play_hand",
+			Payload: map[string]any{"hand_indices": indices},
 		}, nil
 	default:
 		return Decision{Turn: turn, Player: player, Type: "end_turn"}, nil

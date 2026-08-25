@@ -286,16 +286,18 @@ func (r *GameRunner) runPlayerTurn(ctx context.Context, gameID string, playerIdx
 		return fmt.Errorf("decide: %w", err)
 	}
 
-	// Log the decision before acting
+	// Always record decision for replay/analysis
+	result.Decisions = append(result.Decisions, LoggedDecision{
+		Event:    "decision",
+		State:    view,
+		Decision: decision,
+	})
+
+	// Optionally write to log
 	if log != nil {
 		if err := LogDecision(log, view, decision); err != nil {
 			return fmt.Errorf("log: %w", err)
 		}
-		result.Decisions = append(result.Decisions, LoggedDecision{
-			Event:    "decision",
-			State:    view,
-			Decision: decision,
-		})
 	}
 
 	_, err = r.Client.Action(ctx, gameID, decision)

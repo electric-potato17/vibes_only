@@ -22,6 +22,12 @@ func NewLog(events func() []api.Event) *Log {
 	return &Log{events: events}
 }
 
+// SetEvents updates the event reader after construction (used when the
+// event slice is created after the Log panel).
+func (l *Log) SetEvents(events func() []api.Event) {
+	l.events = events
+}
+
 // HandleKey scrolls: up/k back one event, down/j forward one. Anything else
 // is inert. Emits nothing.
 func (l *Log) HandleKey(g *api.GameState, k string) *api.Action {
