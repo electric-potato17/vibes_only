@@ -1,6 +1,7 @@
 package panel
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/phil/cardgame/v2/tui/api"
@@ -207,7 +208,7 @@ func TestShopViewNotLoaded(t *testing.T) {
 	if view == "" {
 		t.Error("view should not be empty")
 	}
-	if !contains(view, "loading") {
+	if !strings.Contains(view, "loading") {
 		t.Errorf("view should show loading: %s", view)
 	}
 }
@@ -216,10 +217,10 @@ func TestShopViewWithError(t *testing.T) {
 	s := NewShop()
 	s.SetVisit(nil, nil, 0, nil, "connection refused")
 	view := s.View(nil, 80, 24)
-	if !contains(view, "connection refused") {
+	if !strings.Contains(view, "connection refused") {
 		t.Errorf("view should show error: %s", view)
 	}
-	if !contains(view, "press q to exit") {
+	if !strings.Contains(view, "press q to exit") {
 		t.Errorf("view should show exit hint: %s", view)
 	}
 }
@@ -238,22 +239,22 @@ func TestShopViewWithVisit(t *testing.T) {
 	}, []string{"contact_fence"}, 147, map[string]int{"farmer": 10, "knight": 8}, "")
 
 	view := s.View(nil, 80, 24)
-	if !contains(view, "Old Pete") || !contains(view, "peddler") {
+	if !strings.Contains(view, "Old Pete") || !strings.Contains(view, "peddler") {
 		t.Errorf("view should show merchant name/type: %s", view)
 	}
-	if !contains(view, "Cards for coin") {
+	if !strings.Contains(view, "Cards for coin") {
 		t.Errorf("view should show dialogue: %s", view)
 	}
-	if !contains(view, "buy_card") || !contains(view, "buy_pack") {
+	if !strings.Contains(view, "buy_card") || !strings.Contains(view, "basic pack") {
 		t.Errorf("view should show services: %s", view)
 	}
-	if !contains(view, "147💰") {
+	if !strings.Contains(view, "147💰") {
 		t.Errorf("view should show coins: %s", view)
 	}
-	if !contains(view, "farmer") || !contains(view, "knight") {
+	if !strings.Contains(view, "farmer") || !strings.Contains(view, "knight") {
 		t.Errorf("view should show collection: %s", view)
 	}
-	if !contains(view, "▶") {
+	if !strings.Contains(view, "▶") {
 		t.Errorf("view should show selection indicator: %s", view)
 	}
 }
@@ -270,13 +271,13 @@ func TestShopViewContactsMode(t *testing.T) {
 
 	s.HandleKey(nil, "c")
 	view := s.View(nil, 80, 24)
-	if !contains(view, "Contacts") {
+	if !strings.Contains(view, "Contacts") {
 		t.Errorf("view should show contacts header: %s", view)
 	}
-	if !contains(view, "Fence Connection") {
+	if !strings.Contains(view, "Fence Connection") {
 		t.Errorf("view should show contact name: %s", view)
 	}
-	if !contains(view, "Blesser Connection") || !contains(view, "Scavenger Connection") {
+	if !strings.Contains(view, "Blesser Connection") || !strings.Contains(view, "Scavenger Connection") {
 		t.Errorf("view should show available contacts: %s", view)
 	}
 }
@@ -316,11 +317,7 @@ func TestShopSetToast(t *testing.T) {
 
 	s.SetToast("Purchased farmer for 23💰")
 	view := s.View(nil, 80, 24)
-	if !contains(view, "Purchased farmer") {
+	if !strings.Contains(view, "Purchased farmer") {
 		t.Errorf("view should show toast: %s", view)
 	}
-}
-
-func contains(s, substr string) bool {
-	return len(s) >= len(substr) && (s == substr || len(s) > len(substr) && (s[:len(substr)] == substr || contains(s[1:], substr)))
 }

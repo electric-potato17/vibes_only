@@ -1094,7 +1094,7 @@ func TestMilestone5_NPlayersDynamicMatchmaking(t *testing.T) {
 	gameRecords := make([]GameRecord, 0, numGames)
 
 	// Simple RNG for dynamic pairing (separate from game RNG)
-	pairRNG := newXorShift64(999999)
+	pairRNG := game.NewXorShift64(999999)
 
 	for gameNum := 1; gameNum <= numGames; gameNum++ {
 		t.Logf("===== GAME %d =====", gameNum)
@@ -1107,7 +1107,7 @@ func TestMilestone5_NPlayersDynamicMatchmaking(t *testing.T) {
 		}
 		// Fisher-Yates shuffle using pairRNG
 		for i := numPlayers - 1; i > 0; i-- {
-			j := pairRNG.intn(i + 1)
+			j := pairRNG.IntN(i + 1)
 			indices[i], indices[j] = indices[j], indices[i]
 		}
 		p1, p2 := indices[0], indices[1]

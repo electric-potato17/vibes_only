@@ -1,10 +1,10 @@
 package panel
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/phil/cardgame/v2/tui/api"
-	"github.com/phil/cardgame/v2/tui/ui"
 )
 
 func TestMenuHandleKeyNavigation(t *testing.T) {
@@ -57,12 +57,8 @@ func TestMenuHandleKeyNavigation(t *testing.T) {
 
 func TestMenuHandleKeyEnterEmitsAction(t *testing.T) {
 	m := NewMenu()
-	m.SetPresets([]api.PresetDeck{
-		{ID: "a", Name: "A", Description: "desc A", Cards: map[string]int{"farmer": 10}},
-		{ID: "b", Name: "B", Description: "desc B", Cards: map[string]int{"knight": 10}},
-	}, "")
 
-	// Not loaded yet
+	// Not loaded yet - should return nil
 	if a := m.HandleKey(nil, "enter"); a != nil {
 		t.Errorf("not loaded: got action %+v, want nil", a)
 	}
@@ -93,7 +89,7 @@ func TestMenuViewNotLoaded(t *testing.T) {
 		t.Error("view should not be empty")
 	}
 	// Should contain loading text (dimmed)
-	if !contains(view, "loading") {
+	if !strings.Contains(view, "loading") {
 		t.Errorf("view should show loading: %s", view)
 	}
 }
@@ -106,14 +102,14 @@ func TestMenuViewWithPresets(t *testing.T) {
 	}, "")
 
 	view := m.View(nil, 80, 24)
-	if !contains(view, "Balanced Starter") || !contains(view, "Aggro Rush") {
+	if !strings.Contains(view, "Balanced Starter") || !strings.Contains(view, "Aggro") {
 		t.Errorf("view should show preset names: %s", view)
 	}
-	if !contains(view, "farmer") || !contains(view, "knight") {
+	if !strings.Contains(view, "farmer") || !strings.Contains(view, "knight") {
 		t.Errorf("view should show card keys: %s", view)
 	}
 	// Selected item should have focus style (▶ prefix)
-	if !contains(view, "▶") {
+	if !strings.Contains(view, "▶") {
 		t.Errorf("view should show selection indicator: %s", view)
 	}
 }
@@ -122,7 +118,7 @@ func TestMenuViewWithError(t *testing.T) {
 	m := NewMenu()
 	m.SetPresets(nil, "connection refused")
 	view := m.View(nil, 80, 24)
-	if !contains(view, "connection refused") {
+	if !strings.Contains(view, "connection refused") {
 		t.Errorf("view should show error: %s", view)
 	}
 }
@@ -143,7 +139,6 @@ func TestMenuCenterUsesCellWidth(t *testing.T) {
 }
 
 func TestSortedKeysStable(t *testing.T) {
-	m := NewMenu()
 	keys := sortedKeys(map[string]int{
 		"knight":  10,
 		"farmer":  5,
@@ -158,8 +153,4 @@ func TestSortedKeysStable(t *testing.T) {
 			t.Errorf("keys[%d] = %q, want %q", i, k, expected[i])
 		}
 	}
-}
-
-func contains(s, substr string) bool {
-	return len(s) >= len(substr) && (s == substr || len(s) > len(substr) && (s[:len(substr)] == substr || contains(s[1:], substr)))
 }

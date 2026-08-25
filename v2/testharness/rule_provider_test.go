@@ -47,7 +47,7 @@ func TestRuleProvider_Conservative(t *testing.T) {
 	}
 
 	// Conservative with hand size 2 and preferDiscard=false should end turn
-	if decision.Type != "end_turn" {
+	if decision.Type != "turn_end" {
 		t.Logf("conservative chose %s with hand size 2 (may vary)", decision.Type)
 	}
 }
@@ -114,8 +114,8 @@ func TestRuleProvider_DiscardPreference(t *testing.T) {
 	}
 
 	// Should discard knight (preferred discard)
-	if decision.Type != "discard_hand_card" {
-		t.Errorf("expected discard_hand_card, got %s", decision.Type)
+	if decision.Type != "before_discard" {
+		t.Errorf("expected before_discard, got %s", decision.Type)
 	}
 	if decision.Payload["hand_index"] != 1 {
 		t.Errorf("expected hand_index 1 (knight), got %v", decision.Payload["hand_index"])

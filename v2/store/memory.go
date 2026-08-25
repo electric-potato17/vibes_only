@@ -100,14 +100,14 @@ func (s *MemoryStore) GetOrCreatePlayer(ctx context.Context, username, password 
 
 	for _, p := range s.players {
 		if p.Username == username {
-			if !checkPassword(p.PasswordHash, password) {
+			if !fastCheck(p.PasswordHash, password) {
 				return nil, ErrWrongPassword
 			}
 			return p, nil
 		}
 	}
 
-	hash := hashPassword(password)
+	hash := fastHash(password)
 	p := &Player{
 		ID:           "p-" + newID(8),
 		Username:     username,

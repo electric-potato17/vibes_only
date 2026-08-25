@@ -2,9 +2,9 @@
 package panel
 
 import (
-	"sort"
 	"strings"
 
+	"github.com/charmbracelet/lipgloss"
 	"github.com/phil/cardgame/v2/tui/api"
 	"github.com/phil/cardgame/v2/tui/ui"
 )
@@ -19,6 +19,23 @@ type ShopActionPayload struct {
 	ContactID  string // for buy_contact
 }
 
+// Package-level styles (hoisted from render paths for reuse + zero allocations/frame)
+var (
+	// Merchant type → style map (bold variants of semantic colors)
+	merchantStyles = map[string]lipgloss.Style{
+		"peddler":   ui.Success.Bold(true),   // green
+		"scavenger": ui.Warning.Bold(true),   // orange
+		"blesser":   ui.Info.Bold(true),      // blue
+		"fence":     ui.Error.Bold(true),     // red
+		"curio":     ui.FocusHead,            // cyan (existing)
+		"gambler":   ui.Dim,                  // dim (existing)
+	}
+
+	coinStyle  = ui.Success.Bold(true)  // green bold for coins
+	toastStyle = ui.Warning              // orange for toast
+	ownedStyle = ui.Success              // green for owned contacts
+)
+
 type ShopMode int
 
 const (
@@ -27,15 +44,16 @@ const (
 )
 
 type Shop struct {
-	visit      *api.MerchantVisit
-	contacts   []string
-	coins      int
-	collection map[string]int
-	cursor     int
-	mode       ShopMode
-	loaded     bool
-	err        string
-	toast      string
+	visit         *api.MerchantVisit
+	contacts      []string
+	coins         int
+	collection    map[string]int
+	cursor        int
+	mode          ShopMode
+	loaded        bool
+	err           string
+	toast         string
+	availableContacts []api.MerchantContact // cached available contacts
 }
 
 func NewShop() *Shop {
@@ -52,10 +70,23 @@ func (s *Shop) SetVisit(visit *api.MerchantVisit, contacts []string, coins int, 
 	s.cursor = 0
 	s.mode = ShopModeServices
 	s.toast = ""
+	s.invalidateContactCache()
 }
 
 func (s *Shop) SetToast(msg string) {
 	s.toast = msg
+}
+
+func (s *Shop) invalidateContactCache() {
+	s.availableContacts = nil
+}
+
+func (s *Shop) getAvailableContacts() []api.MerchantContact {
+	if s.availableContacts != nil {
+		return s.availableContacts
+	}
+	s.availableContacts = computeAvailableContacts(s.contacts)
+	return s.availableContacts
 }
 
 func (s *Shop) HandleKey(g *api.GameState, k string) *api.Action {
@@ -118,8 +149,7 @@ func (s *Shop) handleServicesKeys(k string) *api.Action {
 
 func (s *Shop) handleContactsKeys(k string) *api.Action {
 	contactCount := len(s.contacts)
-	// Contact catalog for display
-	contactCatalog := getContactCatalog()
+	available := s.getAvailableContacts()
 
 	switch k {
 	case "up", "k":
@@ -133,7 +163,6 @@ func (s *Shop) handleContactsKeys(k string) *api.Action {
 	case "enter", " ":
 		if contactCount > 0 && s.cursor >= 0 && s.cursor < contactCount {
 			contactID := s.contacts[s.cursor]
-			// Check if already owned - if so, show info, don't buy
 			return &api.Action{
 				Type: ShopActionType,
 				Payload: map[string]any{
@@ -143,7 +172,6 @@ func (s *Shop) handleContactsKeys(k string) *api.Action {
 			}
 		}
 		// If cursor is past owned contacts, show available to buy
-		available := getAvailableContacts(s.contacts)
 		if s.cursor >= contactCount && s.cursor < contactCount+len(available) {
 			idx := s.cursor - contactCount
 			return &api.Action{
@@ -158,7 +186,7 @@ func (s *Shop) handleContactsKeys(k string) *api.Action {
 		return &api.Action{Type: ShopActionType, Payload: map[string]any{"action_type": "exit_shop"}}
 	}
 
-	maxCursor := contactCount + len(getAvailableContacts(s.contacts)) - 1
+	maxCursor := contactCount + len(available) - 1
 	if s.cursor < 0 {
 		s.cursor = 0
 	}
@@ -181,24 +209,13 @@ func (s *Shop) View(g *api.GameState, w, h int) string {
 
 	var lines []string
 
-	// Merchant header
-	typeStyle := ui.Dim
-	switch s.visit.Type {
-	case "peddler":
-		typeStyle = ui.Success
-	case "scavenger":
-		typeStyle = ui.Warning
-	case "blesser":
-		typeStyle = ui.Info
-	case "fence":
-		typeStyle = ui.Error
-	case "curio":
-		typeStyle = ui.FocusHead
-	case "gambler":
+	// Merchant header - use package-level style map
+	typeStyle, ok := merchantStyles[string(s.visit.Type)]
+	if !ok {
 		typeStyle = ui.Dim
 	}
-	header := typeStyle.Render("🏪 "+s.visit.Name+" ("+string(s.visit.Type)+")")
-	dialogue := ui.Dim.Render("  \""+s.visit.Dialogue+"\"")
+	header := typeStyle.Render("🏪 " + s.visit.Name + " (" + string(s.visit.Type) + ")")
+	dialogue := ui.Dim.Render("  \"" + s.visit.Dialogue + "\"")
 	lines = append(lines, header, dialogue, "")
 
 	if s.mode == ShopModeServices {
@@ -208,12 +225,12 @@ func (s *Shop) View(g *api.GameState, w, h int) string {
 	}
 
 	// Coins + collection summary
-	coinsLine := ui.Success.Render("  Your Coins: ") + ui.Success.Render(itoa(s.coins)+"💰")
+	coinsLine := coinStyle.Render("  Your Coins: ") + coinStyle.Render(itoa(s.coins)+"💰")
 	collLine := ui.Dim.Render("  Collection: ") + ui.Dim.Render(formatCardMap(s.collection))
 	lines = append(lines, "", coinsLine, collLine)
 
 	if s.toast != "" {
-		lines = append(lines, "", ui.Warning.Render("  "+s.toast))
+		lines = append(lines, "", toastStyle.Render("  "+s.toast))
 	}
 
 	help := ""
@@ -243,11 +260,11 @@ func (s *Shop) renderServices() []string {
 			prefix = "▶ "
 			style = ui.FocusHead
 		}
-		typeLabel := svc.Type
+		typeLabel := string(svc.Type)
 		if svc.Type == "buy_pack" && svc.PackType != "" {
 			typeLabel = svc.PackType + " pack"
 		}
-		line := style.Render(prefix + typeLabel + " — " + itoa(svc.Cost) + "💰  " + ui.Dim.Render("("+string(svc.Type)+")"))
+		line := style.Render(prefix + typeLabel + " — " + itoa(svc.Cost) + "💰  " + ui.Dim.Render("("+typeLabel+")"))
 		lines = append(lines, line)
 	}
 	return lines
@@ -257,14 +274,14 @@ func (s *Shop) renderContacts() []string {
 	var lines []string
 	catalog := getContactCatalog()
 	owned := s.contacts
-	available := getAvailableContacts(owned)
+	available := s.getAvailableContacts()
 
 	lines = append(lines, ui.FocusHead.Render("  Contacts:"))
 
 	// Owned contacts first
 	for i, cid := range owned {
 		prefix := "  "
-		style := ui.Success
+		style := ownedStyle
 		if i == s.cursor {
 			prefix = "▶ "
 			style = ui.FocusHead
@@ -310,7 +327,7 @@ func (s *Shop) renderContacts() []string {
 				}
 			}
 			if !met {
-				req = ui.Error.Render(" [needs: "+strings.Join(contact.Requires, ", ")+"]")
+				req = ui.Error.Render(" [needs: " + strings.Join(contact.Requires, ", ") + "]")
 			} else {
 				req = ui.Dim.Render(" [req met]")
 			}
@@ -325,15 +342,18 @@ func (s *Shop) renderContacts() []string {
 	return lines
 }
 
+// contactCatalog is the immutable contact catalog (package-level, allocated once)
+var contactCatalog = []api.MerchantContact{
+	{ID: "contact_fence", Name: "Fence Connection", Cost: 200, Description: "The Fence visits twice as often.", Requires: []string{}, Effect: "merchant_weight:fence:2.0"},
+	{ID: "contact_blesser", Name: "Blesser Connection", Cost: 200, Description: "The Blesser visits twice as often.", Requires: []string{}, Effect: "merchant_weight:blesser:2.0"},
+	{ID: "contact_scavenger", Name: "Scavenger Connection", Cost: 150, Description: "The Scavenger visits twice as often.", Requires: []string{}, Effect: "merchant_weight:scavenger:2.0"},
+	{ID: "discount_all", Name: "Merchant's Guild", Cost: 300, Description: "All merchant prices reduced by 20%.", Requires: []string{}, Effect: "discount:0.8"},
+	{ID: "extra_service", Name: "Extended Wares", Cost: 250, Description: "Merchants offer one additional service.", Requires: []string{}, Effect: "extra_service:1"},
+	{ID: "blessing_control", Name: "Guided Blessing", Cost: 300, Description: "Blesser lets you choose which card to bless.", Requires: []string{}, Effect: "blessing_control:true"},
+}
+
 func getContactCatalog() []api.MerchantContact {
-	return []api.MerchantContact{
-		{ID: "contact_fence", Name: "Fence Connection", Cost: 200, Description: "The Fence visits twice as often.", Requires: []string{}, Effect: "merchant_weight:fence:2.0"},
-		{ID: "contact_blesser", Name: "Blesser Connection", Cost: 200, Description: "The Blesser visits twice as often.", Requires: []string{}, Effect: "merchant_weight:blesser:2.0"},
-		{ID: "contact_scavenger", Name: "Scavenger Connection", Cost: 150, Description: "The Scavenger visits twice as often.", Requires: []string{}, Effect: "merchant_weight:scavenger:2.0"},
-		{ID: "discount_all", Name: "Merchant's Guild", Cost: 300, Description: "All merchant prices reduced by 20%.", Requires: []string{}, Effect: "discount:0.8"},
-		{ID: "extra_service", Name: "Extended Wares", Cost: 250, Description: "Merchants offer one additional service.", Requires: []string{}, Effect: "extra_service:1"},
-		{ID: "blessing_control", Name: "Guided Blessing", Cost: 300, Description: "Blesser lets you choose which card to bless.", Requires: []string{}, Effect: "blessing_control:true"},
-	}
+	return contactCatalog
 }
 
 func findContact(catalog []api.MerchantContact, id string) *api.MerchantContact {
@@ -345,14 +365,14 @@ func findContact(catalog []api.MerchantContact, id string) *api.MerchantContact 
 	return nil
 }
 
-func getAvailableContacts(owned []string) []api.MerchantContact {
-	catalog := getContactCatalog()
-	ownedSet := make(map[string]bool)
+// computeAvailableContacts computes available contacts (not cached, pure function)
+func computeAvailableContacts(owned []string) []api.MerchantContact {
+	ownedSet := make(map[string]bool, len(owned))
 	for _, o := range owned {
 		ownedSet[o] = true
 	}
 	var avail []api.MerchantContact
-	for _, c := range catalog {
+	for _, c := range contactCatalog {
 		if ownedSet[c.ID] {
 			continue
 		}

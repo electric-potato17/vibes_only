@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -183,13 +184,13 @@ func TestErrorPaths(t *testing.T) {
 			w.WriteHeader(http.StatusTeapot)
 		}
 	})
-	if _, err := c.State("nope"); err == nil || err.Error() != "state: status 404" {
-		t.Errorf("404 path err = %v, want status 404 message", err)
+	if _, err := c.State("nope"); err == nil || !strings.Contains(err.Error(), "game not found") {
+		t.Errorf("404 path err = %v, want server message", err)
 	}
 	if _, err := c.State("bad"); err == nil {
 		t.Error("garbage JSON should error")
 	}
-	if _, err := c.Quickstart(); err == nil {
+	if _, _, err := c.Quickstart(); err == nil {
 		t.Error("teapot should error")
 	}
 

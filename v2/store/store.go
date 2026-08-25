@@ -6,6 +6,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/phil/cardgame/v2/game"
 )
@@ -339,6 +340,21 @@ func cardSellValue(key string) int {
 	default:
 		return 1
 	}
+}
+
+// fastHash returns a fast non-cryptographic hash for test/in-memory use.
+// NOT suitable for production password storage — use bcrypt (hashPassword) instead.
+func fastHash(pw string) string {
+	h := uint64(1469598103934665603) // FNV offset basis
+	for _, c := range pw {
+		h ^= uint64(c)
+		h *= 1099511628211 // FNV prime
+	}
+	return fmt.Sprintf("%x", h)
+}
+
+func fastCheck(hash, pw string) bool {
+	return fastHash(pw) == hash
 }
 
 // rollMerchantType rolls a merchant type based on weights using the provided RNG.

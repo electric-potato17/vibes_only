@@ -30,4 +30,10 @@ var (
 
 	// FocusColor marks whichever panel owns the keyboard.
 	FocusColor = lipgloss.Color("119")
+
+	// Semantic colors for cross-panel reuse (affordability, status, merchant types)
+	Success = lipgloss.NewStyle().Foreground(lipgloss.Color("46"))   // green
+	Error   = lipgloss.NewStyle().Foreground(lipgloss.Color("196"))  // red
+	Warning = lipgloss.NewStyle().Foreground(lipgloss.Color("214"))  // orange
+	Info    = lipgloss.NewStyle().Foreground(lipgloss.Color("39"))   // blue
 )

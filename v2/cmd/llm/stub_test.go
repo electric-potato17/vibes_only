@@ -63,7 +63,7 @@ func TestStubProvider_DifferentSeeds_Diverge(t *testing.T) {
 }
 
 // TestStubProvider_EmptyHand_OnlyEndTurn proves the provider handles the
-// edge case where the player has no hand cards: only "end_turn" is legal.
+// edge case where the player has no hand cards: only "turn_end" is legal.
 func TestStubProvider_EmptyHand_OnlyEndTurn(t *testing.T) {
 	p := NewStubProvider(42)
 	view := StateView{
@@ -77,8 +77,8 @@ func TestStubProvider_EmptyHand_OnlyEndTurn(t *testing.T) {
 		if err != nil {
 			t.Fatalf("decide: %v", err)
 		}
-		if d.Type != "end_turn" {
-			t.Errorf("expected end_turn with empty hand, got %s", d.Type)
+		if d.Type != "turn_end" {
+			t.Errorf("expected turn_end with empty hand, got %s", d.Type)
 		}
 	}
 }
@@ -95,7 +95,7 @@ func TestStubProvider_GameOver_OnlyEndTurn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decide: %v", err)
 	}
-	if d.Type != "end_turn" {
-		t.Errorf("expected end_turn after game over, got %s", d.Type)
+	if d.Type != "turn_end" {
+		t.Errorf("expected turn_end after game over, got %s", d.Type)
 	}
 }

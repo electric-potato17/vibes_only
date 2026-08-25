@@ -110,7 +110,7 @@ func RunBatch(ctx context.Context, cfg BatchRunnerConfig) (*BatchMetrics, error)
 	if randSeed == 0 {
 		randSeed = time.Now().UnixNano()
 	}
-	randRNG := newXorShift64(uint64(randSeed))
+	randRNG := game.NewXorShift64(uint64(randSeed))
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -361,7 +361,7 @@ func SaveMetrics(metrics *BatchMetrics, path string) error {
 
 // randomizeDeck takes a base deck and returns a randomly shuffled variant.
 // Uses the shared RNG from the batch runner for deterministic-but-varied output.
-func randomizeDeck(base []string, rng *xorShift64) []string {
+func randomizeDeck(base []string, rng *game.XorShift64) []string {
 	// List of available card types to mix in
 	extraCards := []string{"gardener", "veteran", "coach", "farmer_lord", "modifier_magnet"}
 
@@ -375,16 +375,15 @@ func randomizeDeck(base []string, rng *xorShift64) []string {
 		replaceCount = 1
 	}
 	for i := 0; i < replaceCount; i++ {
-		idx := rng.intn(len(out))
-		newCard := extraCards[rng.intn(len(extraCards))]
+		idx := rng.IntN(len(out))
+		newCard := extraCards[rng.IntN(len(extraCards))]
 		out[idx] = newCard
 	}
 
 	// Fisher-Yates shuffle
-	for i := len(out) - 1; i > 0; i-- {
-		j := rng.intn(i + 1)
+	rng.Shuffle(len(out), func(i, j int) {
 		out[i], out[j] = out[j], out[i]
-	}
+	})
 
 	return out
 }

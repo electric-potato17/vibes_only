@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/charmbracelet/lipgloss"
 	"github.com/phil/cardgame/v2/tui/api"
 	"github.com/phil/cardgame/v2/tui/ui"
 )
@@ -140,7 +141,7 @@ func join(ss []string, sep string) string {
 }
 
 func center(s string, w int) string {
-	sw := ui.Width(s)
+	sw := lipgloss.Width(s)
 	if w <= sw {
 		return s
 	}
