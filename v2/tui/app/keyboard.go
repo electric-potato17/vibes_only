@@ -52,7 +52,10 @@ func (kb *Keyboard) HandleKey(g *api.GameState, k string) *api.Action {
 		return kb.leaves[kb.focus].HandleKey(g, k)
 	}
 	switch k {
-	case "enter", "tab":
+	case "tab":
+		// tab toggles zoom. enter is NOT here — it is the leaf's
+		// primary action (play for hand, etc.) and must fall through
+		// to the leaf's HandleKey below.
 		if kb.Active(kb.leaves[kb.focus], g) {
 			kb.zoomed = true
 		}

@@ -74,21 +74,43 @@ func TestOverviewArrowsStayOutOfWorkspace(t *testing.T) {
 	}
 }
 
-// TestEnterGatedByActive: active=false → enter does not zoom.
-func TestEnterGatedByActive(t *testing.T) {
-	kb, _ := fakeKB(true, true, true, false)
-	kb.HandleKey(nil, "down") // 0→1
-	kb.HandleKey(nil, "down") // 1→3 (hand, inactive)
-	kb.HandleKey(nil, "enter")
-	if kb.Zoomed() {
-		t.Error("enter zoomed an inactive leaf")
-	}
+// TestEnterForwardsToLeaf: enter is the leaf's primary action — it
+// always forwards to the focused leaf and never zooms. tab is the
+// zoom toggle. This is the rule the user has been asking for: "enter
+// means select, not expand."
+func TestEnterForwardsToLeaf(t *testing.T) {
+	kb, fakes := fakeKB(true, true, true, true)
+	want := &api.Action{Type: "play"}
+	fakes[3].act = want // hand is leaf 3
 
-	kb2, _ := fakeKB(true, true, true, true)
-	kb2.HandleKey(nil, "down")
-	kb2.HandleKey(nil, "enter")
-	if !kb2.Zoomed() {
-		t.Error("enter should zoom an active focused leaf")
+	kb.HandleKey(nil, "down") // 0→1
+	kb.HandleKey(nil, "down") // 1→3 (hand)
+	if act := kb.HandleKey(nil, "enter"); act != want {
+		t.Errorf("enter did not forward to leaf; got %+v, want %+v", act, want)
+	}
+	if kb.Zoomed() {
+		t.Error("enter must never zoom")
+	}
+	if got := totalKeys(fakes); got != 1 || len(fakes[3].keys) != 1 || fakes[3].keys[0] != "enter" {
+		t.Errorf("enter delivered wrong: %v to leaf 3, want [enter]", fakes[3].keys)
+	}
+}
+
+// TestTabTogglesZoom: tab is the zoom toggle, both in and out.
+func TestTabTogglesZoom(t *testing.T) {
+	kb, _ := fakeKB(true, true, true, true)
+	kb.HandleKey(nil, "down")
+	if act := kb.HandleKey(nil, "tab"); act != nil {
+		t.Errorf("tab emitted %+v", act)
+	}
+	if !kb.Zoomed() {
+		t.Error("tab should zoom")
+	}
+	if act := kb.HandleKey(nil, "tab"); act != nil {
+		t.Errorf("tab emitted %+v", act)
+	}
+	if kb.Zoomed() {
+		t.Error("second tab should unzoom")
 	}
 }
 
@@ -96,7 +118,7 @@ func TestEnterGatedByActive(t *testing.T) {
 func TestEscAlwaysExits(t *testing.T) {
 	for _, k := range []string{"esc", "tab"} {
 		kb, fakes := fakeKB(true, true, true, true)
-		kb.HandleKey(nil, "enter") // zoom
+		kb.HandleKey(nil, "tab") // zoom (not enter — enter forwards to leaf)
 		if !kb.Zoomed() {
 			t.Fatal("setup: expected zoom")
 		}
@@ -119,7 +141,7 @@ func TestZoomedDelegation(t *testing.T) {
 	fakes[1].act = want
 
 	kb.HandleKey(nil, "down") // focus leaf 1
-	kb.HandleKey(nil, "enter")
+	kb.HandleKey(nil, "tab")  // zoom (not enter — enter forwards to leaf)
 	kb.HandleKey(nil, "x")
 
 	if got := totalKeys(fakes); got != 1 || len(fakes[1].keys) != 1 {

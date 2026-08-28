@@ -37,7 +37,7 @@ func TestShiftVsCaretModes(t *testing.T) {
 	h2 := NewHand(0)
 	h2.Toggle(g, 0) // select A
 	h2.HandleKey(g, "l")
-	order, _ := dispIDs(h2, g)
+	order := dispIDs(h2, g)
 	if !reflect.DeepEqual(order, []string{"B", "A", "C"}) {
 		t.Errorf("shift mode order = %v, want [B A C]", order)
 	}

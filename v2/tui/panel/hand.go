@@ -11,14 +11,13 @@ const maxHandPlay = 5
 // Hand is the interaction core of the hand: selection, caret, and local
 // display reordering. Pure logic — no rendering (that's D13), no world
 // storage. Selections are card IDs so they cannot outlive their cards into
-// meaning something else; perm is a display permutation over the CURRENT
-// hand, identity = server order.
+// meaning something else; order is the hand's card IDs in display order,
+// nil = identity (server order).
 type Hand struct {
-	me        int
-	sel       []string
-	caret     int
-	lastSelID string
-	perm      []int // display index -> hand index; validated lazily at use
+	me    int
+	sel   []string
+	caret int
+	order []string // card IDs in display order; nil = identity
 }
 
 // NewHand returns a hand core for player me.
@@ -26,27 +25,21 @@ func NewHand(me int) *Hand {
 	return &Hand{me: me}
 }
 
-// Toggle selects/deselects the card at DISPLAY index idx (resolved through
-// perm). The most recently selected card becomes lastSelID; removing the
-// final selection clears it.
+// Toggle selects/deselects the card at DISPLAY index idx.
 func (h *Hand) Toggle(g *api.GameState, idx int) {
-	hand := h.hand(g)
-	if idx < 0 || idx >= len(hand) {
+	ids := h.displayOrder(g)
+	if idx < 0 || idx >= len(ids) {
 		return
 	}
-	id := hand[h.order(g)[idx]].ID
+	id := ids[idx]
 	for i, s := range h.sel {
 		if s == id {
 			h.sel = append(h.sel[:i], h.sel[i+1:]...)
-			if len(h.live(g)) == 0 {
-				h.lastSelID = ""
-			}
 			return
 		}
 	}
 	if len(h.live(g)) < maxHandPlay {
 		h.sel = append(h.sel, id)
-		h.lastSelID = id
 	}
 }
 
@@ -56,24 +49,23 @@ func (h *Hand) MoveCaret(d int) {
 	h.caret += d
 }
 
-// Shift swaps the single selected card with its display neighbor in perm.
-// The selection follows the card (still the same ID); the caret does NOT
+// Shift swaps the single selected card with its display neighbor. The
+// selection follows the card (still the same ID); the caret does NOT
 // move, so repeated presses adjust the same spot without chasing the card.
 func (h *Hand) Shift(g *api.GameState, d int) {
 	live := h.live(g)
 	if len(live) != 1 {
 		return
 	}
-	order := h.order(g)
-	n := len(order)
+	ids := h.displayOrder(g)
+	n := len(ids)
 	if n <= 1 {
 		return
 	}
-	hand := h.hand(g)
-	src := -1 // display position of the selected card
-	for disp, handIdx := range order {
-		if hand[handIdx].ID == live[0] {
-			src = disp
+	src := -1
+	for i, id := range ids {
+		if id == live[0] {
+			src = i
 			break
 		}
 	}
@@ -81,60 +73,43 @@ func (h *Hand) Shift(g *api.GameState, d int) {
 		return
 	}
 	dst := pmod(src+d, n)
-	order[src], order[dst] = order[dst], order[src]
+	ids[src], ids[dst] = ids[dst], ids[src]
 }
 
-// SwapSel exchanges the two selected cards' display positions in perm. Same
-// cards, new spots: lastSelID stays pinned to whichever card it named.
+// SwapSel exchanges the two selected cards' display positions.
 func (h *Hand) SwapSel(g *api.GameState) {
 	live := h.live(g)
 	if len(live) != 2 {
 		return
 	}
-	hand := h.hand(g)
-	order := h.order(g)
-	pos := func(id string) int {
-		for disp, handIdx := range order {
-			if hand[handIdx].ID == id {
-				return disp
-			}
+	ids := h.displayOrder(g)
+	a, b := -1, -1
+	for i, id := range ids {
+		if id == live[0] {
+			a = i
+		} else if id == live[1] {
+			b = i
 		}
-		return -1
 	}
-	a, b := pos(live[0]), pos(live[1])
 	if a < 0 || b < 0 {
 		return
 	}
-	order[a], order[b] = order[b], order[a]
+	ids[a], ids[b] = ids[b], ids[a]
 }
 
-// FocusedCard returns the card the info lens should show: the pinned
-// selection if it is still live, else the caret's card, else nil.
+// FocusedCard returns the first live selection, or nil. The caret is
+// not consulted — when nothing is selected, the info box shows nothing
+// (its own "(no card)" placeholder).
 func (h *Hand) FocusedCard(g *api.GameState) *api.Card {
-	hand := h.hand(g)
-	if len(hand) == 0 {
-		return nil
-	}
-	if h.lastSelID != "" && h.containsID(h.live(g), h.lastSelID) {
-		for _, c := range hand {
-			if c.ID == h.lastSelID {
+	for _, id := range h.sel {
+		for _, c := range h.hand(g) {
+			if c.ID == id {
 				cc := c
 				return &cc
 			}
 		}
 	}
-	disp := pmod(h.caret, len(hand))
-	c := hand[h.order(g)[disp]]
-	return &c
-}
-
-func (h *Hand) containsID(ids []string, id string) bool {
-	for _, s := range ids {
-		if s == id {
-			return true
-		}
-	}
-	return false
+	return nil
 }
 
 // PlayPayload reports whether the current selection can be played and, if so,
@@ -150,11 +125,7 @@ func (h *Hand) PlayPayload(g *api.GameState) (indices []int, order []string, ok 
 	if g.Phase == "game_over" || g.CurrentTurn != h.me {
 		return nil, nil, false
 	}
-	hand := h.hand(g)
-	order = make([]string, len(hand))
-	for disp, handIdx := range h.order(g) {
-		order[disp] = hand[handIdx].ID
-	}
+	order = h.displayOrder(g)
 	for _, id := range live {
 		for disp, oid := range order {
 			if oid == id {
@@ -193,29 +164,41 @@ func (h *Hand) live(g *api.GameState) []string {
 	return out
 }
 
-// order returns the display permutation, validating/resetting lazily:
-// anything that isn't a permutation of len(hand) becomes the identity.
-func (h *Hand) order(g *api.GameState) []int {
+// displayOrder returns the hand's card IDs in display order. When
+// h.order is nil, the display order matches server order. Mutations
+// to the returned slice affect h.order directly.
+func (h *Hand) displayOrder(g *api.GameState) []string {
 	hand := h.hand(g)
-	n := len(hand)
-	if len(h.perm) == n && validPerm(h.perm) {
-		return h.perm
+	if h.order == nil || len(h.order) != len(hand) {
+		h.order = idsOf(hand)
+		return h.order
 	}
-	id := make([]int, n)
-	for i := range id {
-		id[i] = i
+	// Same length — but a card may have been drawn and replaced. If
+	// h.order references any ID not in the hand, the world changed
+	// underneath us; rebuild from current hand.
+	if !allInHand(h.order, hand) {
+		h.order = idsOf(hand)
 	}
-	h.perm = id
-	return h.perm
+	return h.order
 }
 
-func validPerm(p []int) bool {
-	seen := make([]bool, len(p))
-	for _, v := range p {
-		if v < 0 || v >= len(p) || seen[v] {
+func idsOf(cards []api.Card) []string {
+	out := make([]string, len(cards))
+	for i, c := range cards {
+		out[i] = c.ID
+	}
+	return out
+}
+
+func allInHand(ids []string, cards []api.Card) bool {
+	have := make(map[string]bool, len(cards))
+	for _, c := range cards {
+		have[c.ID] = true
+	}
+	for _, id := range ids {
+		if !have[id] {
 			return false
 		}
-		seen[v] = true
 	}
 	return true
 }

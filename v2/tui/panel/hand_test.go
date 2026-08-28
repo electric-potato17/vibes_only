@@ -26,7 +26,7 @@ func TestShiftCaretStays(t *testing.T) {
 	if h.caret != before {
 		t.Errorf("caret moved to %d, want %d", h.caret, before)
 	}
-	if got, _ := dispIDs(h, g); !reflect.DeepEqual(got, []string{"A", "C", "B"}) {
+	if got := dispIDs(h, g); !reflect.DeepEqual(got, []string{"A", "C", "B"}) {
 		t.Errorf("display order = %v, want [A C B]", got)
 	}
 	if !reflect.DeepEqual(h.live(g), []string{"B"}) {
@@ -60,36 +60,72 @@ func TestSelectionDropsPlayed(t *testing.T) {
 	}
 }
 
-// TestSwapKeepsPin: two selected, SwapSel, lastSelID still names same CARD.
-func TestSwapKeepsPin(t *testing.T) {
+// TestSwapSel: two selected, SwapSel, the two cards exchange display
+// positions.
+func TestSwapSel(t *testing.T) {
 	g := handWorld("A", "B", "C")
 	h := NewHand(0)
-	h.Toggle(g, 0)
-	h.Toggle(g, 2)
-	pin := h.lastSelID // must be "C" (most recent)
-	if pin != "C" {
-		t.Fatalf("pin=%q, want C", pin)
-	}
+	h.Toggle(g, 0) // sel = [A]
+	h.Toggle(g, 2) // sel = [A, C]
 	h.SwapSel(g)
-	if h.lastSelID != "C" {
-		t.Errorf("pin moved to %q, want still C", h.lastSelID)
-	}
-	if got, _ := dispIDs(h, g); !reflect.DeepEqual(got, []string{"C", "B", "A"}) {
+	if got := dispIDs(h, g); !reflect.DeepEqual(got, []string{"C", "B", "A"}) {
 		t.Errorf("display order = %v, want [C B A]", got)
 	}
 }
 
-// TestPermResetsOnSizeChange: shrink hand → perm becomes identity.
+// TestFocusedCardFollowsSelection: info shows the first live selection.
+// Empty selection → nil (info panel renders its own placeholder).
+// Caret is ignored — it is a navigation aid, not a focus indicator.
+func TestFocusedCardFollowsSelection(t *testing.T) {
+	g := handWorld("A", "B", "C")
+	h := NewHand(0)
+
+	// Nothing selected → nil, regardless of caret position.
+	h.caret = 2
+	if got := h.FocusedCard(g); got != nil {
+		t.Errorf("empty sel, caret=2; FocusedCard = %v, want nil", got)
+	}
+
+	// Select one → returns it. Caret still ignored.
+	h.Toggle(g, 0)
+	if got := h.FocusedCard(g); got == nil || got.ID != "A" {
+		t.Errorf("sel=[A]; FocusedCard = %v, want A", got)
+	}
+	h.caret = 2
+	if got := h.FocusedCard(g); got == nil || got.ID != "A" {
+		t.Errorf("sel=[A], caret=2; FocusedCard = %v, want A (caret ignored)", got)
+	}
+
+	// Deselect → nil again.
+	h.Toggle(g, 0)
+	if got := h.FocusedCard(g); got != nil {
+		t.Errorf("after deselect FocusedCard = %v, want nil", got)
+	}
+}
+
+// TestFocusedCardDropsGoneCard: selected card leaves the hand (drawn,
+// played) → FocusedCard returns nil, not the next selection or caret.
+func TestFocusedCardDropsGoneCard(t *testing.T) {
+	g := handWorld("A", "B", "C")
+	h := NewHand(0)
+	h.Toggle(g, 1) // sel = [B]
+	g.Player[0].Hand = []api.Card{{ID: "A", Key: "farmer"}, {ID: "C", Key: "farmer"}}
+	if got := h.FocusedCard(g); got != nil {
+		t.Errorf("selected card left hand; FocusedCard = %v, want nil", got)
+	}
+}
+
+
 func TestPermResetsOnSizeChange(t *testing.T) {
 	g := handWorld("A", "B", "C")
 	h := NewHand(0)
 	h.Toggle(g, 0)
 	h.Shift(g, +1) // perm now non-identity: [B A C]
-	if got, _ := dispIDs(h, g); reflect.DeepEqual(got, []string{"A", "B", "C"}) {
+	if got := dispIDs(h, g); reflect.DeepEqual(got, []string{"A", "B", "C"}) {
 		t.Fatal("perm should be non-identity before shrink")
 	}
 	g.Player[0].Hand = g.Player[0].Hand[:2]
-	if got, _ := dispIDs(h, g); !reflect.DeepEqual(got, []string{"A", "B"}) {
+	if got := dispIDs(h, g); !reflect.DeepEqual(got, []string{"A", "B"}) {
 		t.Errorf("after shrink display = %v, want identity [A B]", got)
 	}
 }
@@ -172,13 +208,10 @@ func TestNilWorldNoOps(t *testing.T) {
 	}
 }
 
-// dispIDs renders the current display order as IDs (test helper).
-func dispIDs(h *Hand, g *api.GameState) ([]string, []int) {
-	hand := h.hand(g)
-	order := h.order(g)
-	out := make([]string, len(order))
-	for disp, hi := range order {
-		out[disp] = hand[hi].ID
-	}
-	return out, order
+// dispIDs returns the current display order as card IDs (test helper).
+func dispIDs(h *Hand, g *api.GameState) []string {
+	ids := h.displayOrder(g)
+	out := make([]string, len(ids))
+	copy(out, ids)
+	return out
 }

@@ -88,8 +88,8 @@ func (h *Hand) HandleKey(g *api.GameState, k string) *api.Action {
 	return nil
 }
 
-// View renders the hand chips in DISPLAY order (perm-applied) with a ▲ caret
-// row under the focused chip. Content only — the box is layout's.
+// View renders the hand chips in DISPLAY order with a ▲ caret row
+// under the focused chip. Content only — the box is layout's.
 func (h *Hand) View(g *api.GameState, w, hgt int) string {
 	if hgt <= 0 {
 		return ""
@@ -98,13 +98,22 @@ func (h *Hand) View(g *api.GameState, w, hgt int) string {
 	if len(hand) == 0 {
 		return ui.Dim.Render("(empty — end turn to draw)")
 	}
-	order := h.order(g)
 	live := h.live(g)
+	byID := make(map[string]api.Card, len(hand))
+	for _, c := range hand {
+		byID[c.ID] = c
+	}
 
 	perRow := ui.PerRow(w-2, ui.ChipStride)
-	chips := make([]ui.Chip, len(order))
-	for disp, hi := range order {
-		c := hand[hi]
+	chips := make([]ui.Chip, len(hand))
+	disp := 0
+	for _, id := range h.displayOrder(g) {
+		c, ok := byID[id]
+		if !ok {
+			// h.order contained a stale ID (e.g. card was drawn).
+			// Skip it; displayOrder will be rebuilt on the next call.
+			continue
+		}
 		style := ui.HandChip
 		if containsStr(live, c.ID) {
 			style = ui.SelChip
@@ -113,7 +122,9 @@ func (h *Hand) View(g *api.GameState, w, hgt int) string {
 			Label: ui.Pad(fmt.Sprintf("%d %s %s", disp+1, carddb.Icon(c.Key), carddb.Name(c.Key)), ui.ChipWidth),
 			Style: style,
 		}
+		disp++
 	}
+	chips = chips[:disp]
 	rows := ui.Rows(chips, perRow)
 
 	caret := pmod(h.caret, len(hand))

@@ -58,9 +58,9 @@ func NewApp(client *api.Client, me int) *App {
 	shop := panel.NewShop()
 
 	meta := []panel.LeafMeta{
-		{Title: "🏰 BOARDS", Help: "←→ card  ↑↓ switch  enter zoom  q quit"},
-		{Title: "📜 LOG", Help: "↑↓ scroll  enter zoom  q quit"},
-		{Title: "💡 INFO", Help: "↑↓ scroll  enter zoom  q quit"},
+		{Title: "🏰 BOARDS", Help: "←→ card  ↑↓ switch  tab zoom  q quit"},
+		{Title: "📜 LOG", Help: "↑↓ scroll  tab zoom  q quit"},
+		{Title: "💡 INFO", Help: "↑↓ scroll  tab zoom  q quit"},
 		{Title: "🃏 HAND", Help: "←→/1-9 nav  space toggle  enter play  e end  x swap  q quit"},
 	}
 
@@ -279,12 +279,42 @@ func (app *App) dispatch(cmd func() tea.Msg) tea.Cmd {
 	return cmd
 }
 
-// poll fetches the latest state + events.
+// poll fetches the latest state + events. No game yet (menu/shop) → nothing
+// to poll; the GameID is empty and the /games//state path would 404.
 func (app *App) poll() tea.Cmd {
+	if !app.started || app.GameID == "" {
+		return nil
+	}
 	return func() tea.Msg {
 		resp, err := app.client.State(app.GameID)
 		return serverDone{resp: resp, err: err}
 	}
+}
+
+// renderBody renders one region's body at the content size its slot needs.
+// The Layout asks for each slot at exactly the dimensions it boxes at —
+// panels that return "" on h<=0 (Board, Hand) get real sizes, so content
+// actually renders.
+func (app *App) renderBody(r Region, w, h int) string {
+	g := app.world
+	if g == nil {
+		return ""
+	}
+	switch r {
+	case YouBoard:
+		return app.keys.Leaf(0).View(g, w, h)
+	case EnemyBoard:
+		return app.keys.Leaf(0).View(g, w, h) // board renders both sides
+	case Log:
+		return app.keys.Leaf(1).View(g, w, h)
+	case Floaters:
+		return animStrip(app.events, app.cursor, w, h)
+	case Info:
+		return app.keys.Leaf(2).View(g, w, h)
+	case Hand:
+		return app.keys.Leaf(3).View(g, w, h)
+	}
+	return ""
 }
 
 // merge applies the prefix-stable merge rule from CONTRACT Part 3.
@@ -406,16 +436,7 @@ func (app *App) View() string {
 
 	// Render panels into slot bodies with appropriate dimensions.
 	// Layout.Place will size them correctly based on terminal width.
-	contents := map[Region]string{
-		YouBoard:    app.keys.Leaf(0).View(g, 0, 0),
-		EnemyBoard:  app.keys.Leaf(0).View(g, 0, 0), // board renders both sides
-		Log:         app.keys.Leaf(1).View(g, 0, 0),
-		Floaters:    animStrip(app.events, app.cursor, 0, 0),
-		Info:        app.keys.Leaf(2).View(g, 0, 0),
-		Hand:        app.keys.Leaf(3).View(g, 0, 0),
-	}
-
-	mid := app.layout.Place(contents, app.keys)
+	mid := app.layout.Place(app.renderBody, app.keys)
 
 	help := joinHelp(app.keys.FocusedHelp(), "q quit  , . replay")
 	var parts []string
