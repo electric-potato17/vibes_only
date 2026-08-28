@@ -21,6 +21,20 @@ type Panel interface {
 	View(g *api.GameState, w, h int) string
 }
 
+// Screen is a full-screen scene like Panel, but NOT a keyboard leaf. It has
+// the same two-method contract, yet lives outside the Keyboard topology: App
+// routes to it directly via the mode switch (menu, shop), never through focus
+// or zoom. Keeping the two roles named separately documents why Menu/Shop don't
+// go through Keyboard and why a leaf must satisfy Panel, not Screen.
+type Screen interface {
+	// Act on a key. Called only while this screen holds the input. Mutates
+	// ONLY its own interaction state. Returns an action for the App to send.
+	HandleKey(g *api.GameState, k string) *api.Action
+
+	// Render the whole scene into w×h. Pure-ish function of (world, state).
+	View(g *api.GameState, w, h int) string
+}
+
 // Activatable is an optional capability. Absent = always active.
 // Nil world → false.
 type Activatable interface {

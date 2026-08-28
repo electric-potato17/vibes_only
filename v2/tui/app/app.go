@@ -38,8 +38,8 @@ type App struct {
 	keys     *Keyboard
 	hand     *panel.Hand
 	info     *panel.Info
-	menu     *panel.Menu
-	shop     *panel.Shop
+	menu     panel.Screen
+	shop     panel.Screen
 	spectate bool
 	mode     string // "menu" | "game" | "shop"
 	width    int
@@ -69,7 +69,7 @@ func NewApp(client *api.Client, me int) *App {
 		GameID:  "",
 		me:      me,
 		bot:      1 - me,
-		mover:    RandomBot(),
+		mover:    HumanMover(3), // human plays, bot acts every 3 polls
 		layout:   &Layout{},
 		hand:     hand,
 		info:     info,
@@ -100,6 +100,9 @@ func NewSpectator(client *api.Client) *App {
 	a.mover = BothSides()
 	return a
 }
+
+// SetMover overrides the injected opponent policy (test seam).
+func (a *App) SetMover(m Mover) { a.mover = m }
 
 // Init fetches the initial state or quickstarts a new game.
 // In menu mode, fetches presets instead.
@@ -188,41 +191,47 @@ func (app *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 			if p, a := app.mover(app.world); a != nil {
-				app.send(p, a)
-			}
+					return app, app.send(p, a)
+				}
 		}
 
 	case menuLoadedMsg:
-		app.menu.SetPresets(msg.presets, "")
+		m := app.menu.(*panel.Menu)
+		m.SetPresets(msg.presets, "")
 		if msg.err != nil {
-			app.menu.SetPresets(nil, msg.err.Error())
+			m.SetPresets(nil, msg.err.Error())
 		}
 
 	case shopLoadedMsg:
-		app.shop.SetVisit(msg.visit, msg.contacts, msg.coins, msg.collection, "")
+		s := app.shop.(*panel.Shop)
+		s.SetVisit(msg.visit, msg.contacts, msg.coins, msg.collection, "")
 		if msg.err != nil {
-			app.shop.SetVisit(nil, nil, 0, nil, msg.err.Error())
+			s.SetVisit(nil, nil, 0, nil, msg.err.Error())
 		}
 
 	case shopActionResultMsg:
+		s := app.shop.(*panel.Shop)
 		if msg.err != nil {
-			app.shop.SetToast(msg.err.Error())
+			s.SetToast(msg.err.Error())
 		} else {
-			app.shop.SetVisit(msg.visit, msg.contacts, msg.coins, msg.collection, "")
+			s.SetVisit(msg.visit, msg.contacts, msg.coins, msg.collection, "")
 			if msg.result != nil {
-				app.shop.SetToast(msg.result.Message)
+				s.SetToast(msg.result.Message)
 			}
 		}
 
 	case tea.KeyMsg:
 		k := msg.String()
 		switch {
-		case k == "q" || k == "ctrl+c":
+		case k == "ctrl+c":
 			return app, tea.Quit
 		case k == "," || k == ".":
 			app.scrub(k)
 		case app.keys.Jump(k, app.world):
 			// jump handled
+		case k == "q" && (app.mode == "menu" || app.mode == "game"):
+			// q quits from menu and game; shop's q routes to exit_shop below
+			return app, tea.Quit
 		default:
 			var a *api.Action
 			switch app.mode {
@@ -241,7 +250,7 @@ func (app *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				case panel.ShopActionType:
 					return app, app.handleShopAction(a)
 				default:
-					app.send(app.me, a)
+					return app, app.send(app.me, a)
 				}
 			}
 		}
@@ -250,18 +259,21 @@ func (app *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 // send dispatches an action through the per-player door. Caller MUST NOT set
-// Player — the send-door stamps identity.
-func (app *App) send(who int, a *api.Action) {
-	if app.sent[who] {
-		return
+// Player — the send-door stamps identity. Returns the dispatch cmd; a closed
+// door or nil action yields nil. Callers MUST return the cmd to the tea loop,
+// otherwise the action never reaches the server.
+func (app *App) send(who int, a *api.Action) tea.Cmd {
+	if a == nil || app.sent[who] {
+		return nil
 	}
 	app.sent[who] = true
 	a.Player = who
-	app.dispatch(func() tea.Msg {
+	return app.dispatch(func() tea.Msg {
 		_, err := app.client.Do(app.GameID, *a)
 		return serverDone{err: err}
 	})
 }
+
 
 func (app *App) dispatch(cmd func() tea.Msg) tea.Cmd {
 	return cmd
@@ -438,10 +450,12 @@ func suppressed(err error) bool {
 		strings.Contains(s, "invalid action")
 }
 
-// RandomBot returns a Mover that plays ONE random hand card for the player
-// whose turn it is; ends turn on empty hand. Paces itself: acts at most every
-// 3rd poll (count polls internally via a closure counter) so humans can watch.
-func RandomBot() Mover {
+// HumanMover only acts for the bot (player 1). Human (player 0) plays manually.
+// Bot acts every `every` polls (100ms each).
+func HumanMover(every int) Mover {
+	if every <= 0 {
+		every = 1
+	}
 	polls := 0
 	return func(g *api.GameState) (int, *api.Action) {
 		polls++
@@ -452,22 +466,41 @@ func RandomBot() Mover {
 		if p < 0 || p >= len(g.Player) {
 			return -1, nil
 		}
-		// Pace: act only every 3rd poll
-		if polls%3 != 0 {
+		// Human's turn: do nothing, let them play
+		if p == 0 {
 			return -1, nil
 		}
-		hand := g.Player[p].Hand
-		if len(hand) == 0 {
-			return p, &api.Action{Type: "end_turn", Payload: map[string]any{}}
+		// Bot's turn: pace it
+		if polls%every != 0 {
+			return -1, nil
+		}
+		return p, playListAction(g, p)
+	}
+}
+
+// RandomBot returns a Mover that plays ONE hand card for the player whose
+// turn it is; ends turn on empty hand. Paces itself: acts every `every`-th
+// poll (100ms each), so QA harnesses can slow the whole game down.
+func RandomBot(every int) Mover {
+	if every <= 0 {
+		every = 1
+	}
+	polls := 0
+	return func(g *api.GameState) (int, *api.Action) {
+		polls++
+		if g == nil || g.Phase == "game_over" {
+			return -1, nil
+		}
+		p := g.CurrentTurn
+		if p < 0 || p >= len(g.Player) {
+			return -1, nil
+		}
+		// Pace: act only every Nth poll
+		if polls%every != 0 {
+			return -1, nil
 		}
 		// Play first card (not random; deterministic for testing)
-		return p, &api.Action{
-			Type: "play_hand",
-			Payload: map[string]any{
-				"hand_indices": []int{0},
-				"hand_order":   cardIDs(hand),
-			},
-		}
+		return p, playListAction(g, p)
 	}
 }
 
@@ -481,17 +514,7 @@ func BothSides() Mover {
 		if p < 0 || p >= len(g.Player) {
 			return -1, nil
 		}
-		hand := g.Player[p].Hand
-		if len(hand) == 0 {
-			return p, &api.Action{Type: "end_turn", Payload: map[string]any{}}
-		}
-		return p, &api.Action{
-			Type: "play_hand",
-			Payload: map[string]any{
-				"hand_indices": []int{0},
-				"hand_order":   cardIDs(hand),
-			},
-		}
+		return p, playListAction(g, p)
 	}
 }
 
@@ -501,6 +524,34 @@ func cardIDs(cards []api.Card) []string {
 		ids[i] = c.ID
 	}
 	return ids
+}
+
+// maxPlayPerTurn mirrors DefaultConfig.MaxPlayPerTurn — the mover plays up to
+// this many cards each turn. The engine rejects over-limit plays.
+const maxPlayPerTurn = 5
+
+// playListAction builds a play_hand action that empties the whole hand up to
+// maxPlayPerTurn cards, in hand order. Returns end_turn when the hand is empty.
+func playListAction(g *api.GameState, p int) *api.Action {
+	hand := g.Player[p].Hand
+	if len(hand) == 0 {
+		return &api.Action{Type: "end_turn", Payload: map[string]any{}}
+	}
+	n := len(hand)
+	if n > maxPlayPerTurn {
+		n = maxPlayPerTurn
+	}
+	indices := make([]int, n)
+	for i := range indices {
+		indices[i] = i
+	}
+	return &api.Action{
+		Type: "play_hand",
+		Payload: map[string]any{
+			"hand_indices": indices,
+			"hand_order":   cardIDs(hand),
+		},
+	}
 }
 
 // joinHelp joins focused help with global bindings.

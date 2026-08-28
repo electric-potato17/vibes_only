@@ -6,58 +6,40 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/phil/cardgame/v2/tui/api"
+	"github.com/phil/cardgame/v2/tui/carddb"
 	"github.com/phil/cardgame/v2/tui/ui"
 )
 
 // ShopActionType is a sentinel for shop actions (service/contact purchase).
-// App intercepts these and calls the API.
 const ShopActionType = "shop_action"
 
-type ShopActionPayload struct {
-	ActionType string // "buy_service" | "buy_contact" | "exit_shop"
-	Index      int    // service index or contact index
-	ContactID  string // for buy_contact
-}
-
-// Package-level styles (hoisted from render paths for reuse + zero allocations/frame)
-var (
-	// Merchant type → style map (bold variants of semantic colors)
-	merchantStyles = map[string]lipgloss.Style{
-		"peddler":   ui.Success.Bold(true),   // green
-		"scavenger": ui.Warning.Bold(true),   // orange
-		"blesser":   ui.Info.Bold(true),      // blue
-		"fence":     ui.Error.Bold(true),     // red
-		"curio":     ui.FocusHead,            // cyan (existing)
-		"gambler":   ui.Dim,                  // dim (existing)
-	}
-
-	coinStyle  = ui.Success.Bold(true)  // green bold for coins
-	toastStyle = ui.Warning              // orange for toast
-	ownedStyle = ui.Success              // green for owned contacts
-)
-
-type ShopMode int
-
+// Mode constants for the two Shop sections.
 const (
-	ShopModeServices ShopMode = iota
+	ShopModeServices = iota
 	ShopModeContacts
 )
 
+// Shop is the merchant visit screen — a full-screen List of services,
+// contacts, and packs. It owns merchant domain state (visit, coins,
+// contacts, collection); the List owns navigation.
 type Shop struct {
-	visit         *api.MerchantVisit
-	contacts      []string
-	coins         int
-	collection    map[string]int
-	cursor        int
-	mode          ShopMode
-	loaded        bool
-	err           string
-	toast         string
-	availableContacts []api.MerchantContact // cached available contacts
+	visit      *api.MerchantVisit
+	contacts   []string
+	coins      int
+	collection map[string]int
+	mode       int // ShopModeServices | ShopModeContacts
+	list       *List
+	loaded     bool
+	err        string
+	toast      string
 }
 
+// compile-time check: Shop is a first-class Screen, not a keyboard leaf.
+var _ Screen = (*Shop)(nil)
+
+// NewShop creates the shop screen.
 func NewShop() *Shop {
-	return &Shop{}
+	return &Shop{list: NewList(nil)}
 }
 
 func (s *Shop) SetVisit(visit *api.MerchantVisit, contacts []string, coins int, collection map[string]int, err string) {
@@ -67,133 +49,88 @@ func (s *Shop) SetVisit(visit *api.MerchantVisit, contacts []string, coins int, 
 	s.collection = collection
 	s.loaded = true
 	s.err = err
-	s.cursor = 0
 	s.mode = ShopModeServices
 	s.toast = ""
-	s.invalidateContactCache()
+	s.rebuildList()
 }
 
-func (s *Shop) SetToast(msg string) {
-	s.toast = msg
-}
+func (s *Shop) SetToast(msg string) { s.toast = msg }
 
-func (s *Shop) invalidateContactCache() {
-	s.availableContacts = nil
-}
+// Mode exposes the active section (tests + App help).
+func (s *Shop) Mode() int { return s.mode }
 
-func (s *Shop) getAvailableContacts() []api.MerchantContact {
-	if s.availableContacts != nil {
-		return s.availableContacts
+// categoryItems build the flat List rows for the active mode.
+func (s *Shop) buildItems() []ListItem {
+	var items []ListItem
+
+	// Mode 0: services + pack rows under a Services header.
+	if s.visit != nil && s.mode == ShopModeServices {
+		for i := range s.visit.Services {
+			svc := s.visit.Services[i]
+			if svc.Type == "buy_pack" {
+				items = append(items, packItem{svc: svc, index: i})
+			} else {
+				items = append(items, serviceItem{svc: svc, index: i})
+			}
+		}
 	}
-	s.availableContacts = computeAvailableContacts(s.contacts)
-	return s.availableContacts
+
+	// Mode 1: owned then available contacts.
+	if s.mode == ShopModeContacts {
+		ownedSet := make(map[string]bool, len(s.contacts))
+		for _, id := range s.contacts {
+			ownedSet[id] = true
+			items = append(items, contactItem{id: id, name: contactName(id), owned: true})
+		}
+		for _, c := range contactCatalog {
+			if ownedSet[c.ID] {
+				continue
+			}
+			if !checkReq(c.Requires, s.contacts) {
+				continue
+			}
+			items = append(items, contactItem{
+				id:    c.ID,
+				name:  c.Name,
+				cost:  c.Cost,
+				req:   c.Requires,
+				coins: s.coins,
+			})
+		}
+	}
+	return items
 }
 
+func (s *Shop) rebuildList() { s.list.SetItems(s.buildItems()) }
+
+// exitShopAction builds the shared back action for the Shop.
+func exitShopAction() *api.Action {
+	return &api.Action{Type: ShopActionType, Payload: map[string]any{"action_type": "exit_shop"}}
+}
+
+// HandleKey delegates to the List, then translates the action. q is the
+// consumer-owned exit key (Task 05 split); esc belongs to the List — it
+// collapses an open section, then fires the focused item's BackKey.OnExit
+// at the root, so esc reads as back everywhere.
 func (s *Shop) HandleKey(g *api.GameState, k string) *api.Action {
 	if !s.loaded {
 		return nil
 	}
 	if s.err != "" {
 		if k == "q" || k == "esc" {
-			return &api.Action{Type: ShopActionType, Payload: map[string]any{"action_type": "exit_shop"}}
+			return exitShopAction()
 		}
 		return nil
 	}
-
-	switch s.mode {
-	case ShopModeServices:
-		return s.handleServicesKeys(k)
-	case ShopModeContacts:
-		return s.handleContactsKeys(k)
+	if k == "q" {
+		return exitShopAction()
 	}
-	return nil
-}
-
-func (s *Shop) handleServicesKeys(k string) *api.Action {
-	svcCount := 0
-	if s.visit != nil {
-		svcCount = len(s.visit.Services)
-	}
-
-	switch k {
-	case "up", "k":
-		s.cursor--
-	case "down", "j":
-		s.cursor++
-	case "c":
-		s.mode = ShopModeContacts
-		s.cursor = 0
+	if k == "c" || (k == "esc" && s.mode == ShopModeContacts) {
+		s.mode = 1 - s.mode
+		s.rebuildList()
 		return nil
-	case "enter", " ":
-		if svcCount > 0 && s.cursor >= 0 && s.cursor < svcCount {
-			return &api.Action{
-				Type: ShopActionType,
-				Payload: map[string]any{
-					"action_type": "buy_service",
-					"index":       s.cursor,
-				},
-			}
-		}
-	case "q", "esc":
-		return &api.Action{Type: ShopActionType, Payload: map[string]any{"action_type": "exit_shop"}}
 	}
-
-	if s.cursor < 0 {
-		s.cursor = 0
-	}
-	if s.cursor >= svcCount {
-		s.cursor = svcCount - 1
-	}
-	return nil
-}
-
-func (s *Shop) handleContactsKeys(k string) *api.Action {
-	contactCount := len(s.contacts)
-	available := s.getAvailableContacts()
-
-	switch k {
-	case "up", "k":
-		s.cursor--
-	case "down", "j":
-		s.cursor++
-	case "c", "esc":
-		s.mode = ShopModeServices
-		s.cursor = 0
-		return nil
-	case "enter", " ":
-		if contactCount > 0 && s.cursor >= 0 && s.cursor < contactCount {
-			contactID := s.contacts[s.cursor]
-			return &api.Action{
-				Type: ShopActionType,
-				Payload: map[string]any{
-					"action_type": "buy_contact",
-					"contact_id":  contactID,
-				},
-			}
-		}
-		// If cursor is past owned contacts, show available to buy
-		if s.cursor >= contactCount && s.cursor < contactCount+len(available) {
-			idx := s.cursor - contactCount
-			return &api.Action{
-				Type: ShopActionType,
-				Payload: map[string]any{
-					"action_type": "buy_contact",
-					"contact_id":  available[idx].ID,
-				},
-			}
-		}
-	case "q":
-		return &api.Action{Type: ShopActionType, Payload: map[string]any{"action_type": "exit_shop"}}
-	}
-
-	maxCursor := contactCount + len(available) - 1
-	if s.cursor < 0 {
-		s.cursor = 0
-	}
-	if s.cursor > maxCursor {
-		s.cursor = maxCursor
-	}
-	return nil
+	return s.list.HandleKey(k)
 }
 
 func (s *Shop) View(g *api.GameState, w, h int) string {
@@ -209,140 +146,163 @@ func (s *Shop) View(g *api.GameState, w, h int) string {
 
 	var lines []string
 
-	// Merchant header - use package-level style map
-	typeStyle, ok := merchantStyles[string(s.visit.Type)]
-	if !ok {
-		typeStyle = ui.Dim
-	}
+	// Merchant header
+	typeStyle := merchantStyle(string(s.visit.Type))
 	header := typeStyle.Render("🏪 " + s.visit.Name + " (" + string(s.visit.Type) + ")")
 	dialogue := ui.Dim.Render("  \"" + s.visit.Dialogue + "\"")
 	lines = append(lines, header, dialogue, "")
 
-	if s.mode == ShopModeServices {
-		lines = append(lines, s.renderServices()...)
-	} else {
-		lines = append(lines, s.renderContacts()...)
+	// Section header
+	section := "▾ Services"
+	if s.mode == ShopModeContacts {
+		section = "▾ Contacts"
 	}
+	lines = append(lines, ui.Head.Render(section), "")
 
-	// Coins + collection summary
+	// List body
+	body := s.list.View(w, ui.FocusHead, ui.Dim)
+	lines = append(lines, body)
+
+	// Coins + collection
+	coinStyle := ui.Success.Bold(true)
 	coinsLine := coinStyle.Render("  Your Coins: ") + coinStyle.Render(itoa(s.coins)+"💰")
 	collLine := ui.Dim.Render("  Collection: ") + ui.Dim.Render(formatCardMap(s.collection))
 	lines = append(lines, "", coinsLine, collLine)
 
 	if s.toast != "" {
-		lines = append(lines, "", toastStyle.Render("  "+s.toast))
+		lines = append(lines, "", ui.Warning.Render("  "+s.toast))
 	}
 
-	help := ""
-	if s.mode == ShopModeServices {
-		help = "↑↓ navigate  enter buy  c contacts  q exit"
-	} else {
-		help = "↑↓ navigate  enter buy  c/esc services  q exit"
-	}
+	help := "↑↓ navigate  enter buy/select  → expand  ← collapse  c toggle  q exit"
 	lines = append(lines, "", ui.Dim.Render("  "+help))
 
-	body := strings.Join(lines, "\n")
-	wrapped := ui.Wrap(body, w)
-	return strings.Join(wrapped, "\n")
-}
+	all := join(lines, "\n")
 
-func (s *Shop) renderServices() []string {
-	var lines []string
-	if s.visit == nil || len(s.visit.Services) == 0 {
-		lines = append(lines, ui.Dim.Render("  No services available"))
-		return lines
-	}
-	lines = append(lines, ui.FocusHead.Render("  Services:"))
-	for i, svc := range s.visit.Services {
-		prefix := "  "
-		style := ui.Dim
-		if i == s.cursor {
-			prefix = "▶ "
-			style = ui.FocusHead
-		}
-		typeLabel := string(svc.Type)
-		if svc.Type == "buy_pack" && svc.PackType != "" {
-			typeLabel = svc.PackType + " pack"
-		}
-		line := style.Render(prefix + typeLabel + " — " + itoa(svc.Cost) + "💰  " + ui.Dim.Render("("+typeLabel+")"))
-		lines = append(lines, line)
-	}
-	return lines
-}
-
-func (s *Shop) renderContacts() []string {
-	var lines []string
-	catalog := getContactCatalog()
-	owned := s.contacts
-	available := s.getAvailableContacts()
-
-	lines = append(lines, ui.FocusHead.Render("  Contacts:"))
-
-	// Owned contacts first
-	for i, cid := range owned {
-		prefix := "  "
-		style := ownedStyle
-		if i == s.cursor {
-			prefix = "▶ "
-			style = ui.FocusHead
-		}
-		contact := findContact(catalog, cid)
-		name := contact.Name
-		if contact == nil {
-			name = cid
-		}
-		line := style.Render(prefix + "✓ " + name + " (owned)")
-		lines = append(lines, line)
-	}
-
-	// Available contacts
-	for i, contact := range available {
-		idx := len(owned) + i
-		prefix := "  "
-		style := ui.Dim
-		if idx == s.cursor {
-			prefix = "▶ "
-			style = ui.FocusHead
-		}
-		afford := ""
-		if s.coins >= contact.Cost {
-			afford = ui.Success.Render(" " + itoa(contact.Cost) + "💰")
+	// Scroll to keep list cursor in view
+	if h > 0 {
+		ls := splitLines(all)
+		// cursor sits at: header(3) + section(2) + cursor + footer(4+)
+		cursorLine := 5 + s.list.Sel()
+		if len(ls) > h {
+			off := max(0, min(cursorLine-h+1, len(ls)-h))
+			all = join(ls[off:off+h], "\n")
 		} else {
-			afford = ui.Error.Render(" " + itoa(contact.Cost) + "💰")
+			all = join(ls, "\n")
 		}
-		req := ""
-		if len(contact.Requires) > 0 {
-			met := true
-			for _, r := range contact.Requires {
-				found := false
-				for _, o := range owned {
-					if o == r {
-						found = true
-						break
-					}
-				}
-				if !found {
-					met = false
-					break
-				}
-			}
-			if !met {
-				req = ui.Error.Render(" [needs: " + strings.Join(contact.Requires, ", ") + "]")
-			} else {
-				req = ui.Dim.Render(" [req met]")
-			}
-		}
-		line := style.Render(prefix+"○ "+contact.Name) + afford + req
-		lines = append(lines, line)
 	}
 
-	if len(owned) == 0 && len(available) == 0 {
-		lines = append(lines, ui.Dim.Render("  No contacts available"))
+	// Truncate wide lines
+	var out []string
+	for _, line := range splitLines(all) {
+		out = append(out, lipgloss.NewStyle().Width(w).Render(line))
 	}
-	return lines
+	return join(out, "\n")
 }
 
-// contactCatalog is the immutable contact catalog (package-level, allocated once)
+// serviceItem is a buyable merchant service.
+type serviceItem struct {
+	svc   api.MerchantService
+	index int
+}
+
+func (s serviceItem) Header() string { return string(s.svc.Type) + " — " + itoa(s.svc.Cost) + "💰" }
+func (s serviceItem) Content() string {
+	if s.svc.Description != "" {
+		return s.svc.Description
+	}
+	return ""
+}
+func (s serviceItem) OnSelect() *api.Action {
+	return &api.Action{Type: ShopActionType, Payload: map[string]any{"action_type": "buy_service", "index": s.index}}
+}
+func (s serviceItem) OnExit() *api.Action { return exitShopAction() }
+
+// packItem is a card pack, expandable to preview its contents.
+type packItem struct {
+	svc   api.MerchantService
+	index int
+}
+
+func (p packItem) Header() string {
+	packType := p.svc.PackType
+	if packType == "" {
+		packType = "mystery"
+	}
+	return packType + " pack — " + itoa(p.svc.Cost) + "💰"
+}
+func (p packItem) Content() string {
+	var parts []string
+	for _, k := range sortedKeys(getPackCards(p.svc.PackType)) {
+		parts = append(parts, carddb.Icon(k)+" "+carddb.Name(k)+"×"+itoa(getPackCards(p.svc.PackType)[k]))
+	}
+	if len(parts) == 0 {
+		return "Contents unknown"
+	}
+	return join(parts, "  ")
+}
+func (p packItem) OnSelect() *api.Action {
+	return &api.Action{Type: ShopActionType, Payload: map[string]any{"action_type": "buy_service", "index": p.index}}
+}
+func (p packItem) OnExit() *api.Action { return exitShopAction() }
+
+// contactItem is a merchant contact: owned or buyable.
+type contactItem struct {
+	id    string
+	name  string
+	cost  int
+	req   []string
+	owned bool
+	coins int
+}
+
+func (c contactItem) Header() string {
+	prefix := "○ "
+	if c.owned {
+		return "✓ " + c.name + " (owned)"
+	}
+	price := " " + itoa(c.cost) + "💰"
+	if c.coins < c.cost {
+		price = ui.Error.Render(" " + itoa(c.cost) + "💰")
+	}
+	s := prefix + c.name + price
+	if len(c.req) > 0 {
+		s += ui.Dim.Render(" [needs: " + strings.Join(c.req, ", ") + "]")
+	}
+	return s
+}
+func (c contactItem) Content() string { return "" }
+func (c contactItem) OnSelect() *api.Action {
+	if c.owned {
+		return nil
+	}
+	return &api.Action{Type: ShopActionType, Payload: map[string]any{"action_type": "buy_contact", "contact_id": c.id}}
+}
+func (c contactItem) OnExit() *api.Action { return exitShopAction() }
+
+// contactName resolves a contact ID to its display name.
+func contactName(id string) string {
+	for _, c := range contactCatalog {
+		if c.ID == id {
+			return c.Name
+		}
+	}
+	return id
+}
+
+func checkReq(reqs, owned []string) bool {
+	set := make(map[string]bool, len(owned))
+	for _, o := range owned {
+		set[o] = true
+	}
+	for _, r := range reqs {
+		if !set[r] {
+			return false
+		}
+	}
+	return true
+}
+
+// contactCatalog is the immutable merchant contact catalog.
 var contactCatalog = []api.MerchantContact{
 	{ID: "contact_fence", Name: "Fence Connection", Cost: 200, Description: "The Fence visits twice as often.", Requires: []string{}, Effect: "merchant_weight:fence:2.0"},
 	{ID: "contact_blesser", Name: "Blesser Connection", Cost: 200, Description: "The Blesser visits twice as often.", Requires: []string{}, Effect: "merchant_weight:blesser:2.0"},
@@ -352,41 +312,35 @@ var contactCatalog = []api.MerchantContact{
 	{ID: "blessing_control", Name: "Guided Blessing", Cost: 300, Description: "Blesser lets you choose which card to bless.", Requires: []string{}, Effect: "blessing_control:true"},
 }
 
-func getContactCatalog() []api.MerchantContact {
-	return contactCatalog
+// getPackCards mirrors the server's pack definitions.
+func getPackCards(packType string) map[string]int {
+	packs := map[string]map[string]int{
+		"starter": {"farmer": 3, "knight": 2},
+		"red":     {"knight": 3, "bandit": 2, "berserker": 1},
+		"green":   {"farmer": 3, "druid": 2, "dryad": 1},
+		"blue":    {"mage": 3, "scholar": 2, "crystal": 1},
+	}
+	if cards, ok := packs[packType]; ok {
+		return cards
+	}
+	return map[string]int{}
 }
 
-func findContact(catalog []api.MerchantContact, id string) *api.MerchantContact {
-	for i := range catalog {
-		if catalog[i].ID == id {
-			return &catalog[i]
-		}
+func merchantStyle(t string) lipgloss.Style {
+	switch t {
+	case "peddler":
+		return ui.Success.Bold(true)
+	case "scavenger":
+		return ui.Warning.Bold(true)
+	case "blesser":
+		return ui.Info.Bold(true)
+	case "fence":
+		return ui.Error.Bold(true)
+	case "curio":
+		return ui.FocusHead
+	case "gambler":
+		return ui.Dim
+	default:
+		return ui.Dim
 	}
-	return nil
-}
-
-// computeAvailableContacts computes available contacts (not cached, pure function)
-func computeAvailableContacts(owned []string) []api.MerchantContact {
-	ownedSet := make(map[string]bool, len(owned))
-	for _, o := range owned {
-		ownedSet[o] = true
-	}
-	var avail []api.MerchantContact
-	for _, c := range contactCatalog {
-		if ownedSet[c.ID] {
-			continue
-		}
-		// Check prerequisites
-		met := true
-		for _, req := range c.Requires {
-			if !ownedSet[req] {
-				met = false
-				break
-			}
-		}
-		if met {
-			avail = append(avail, c)
-		}
-	}
-	return avail
 }
