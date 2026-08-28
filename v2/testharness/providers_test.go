@@ -13,8 +13,8 @@ func TestNewStubProvider(t *testing.T) {
 	if p.seed != 42 {
 		t.Errorf("seed not set correctly")
 	}
-	if p.rng == nil {
-		t.Error("rng not initialized")
+	if p.Rng == nil {
+		t.Error("Rng not initialized")
 	}
 }
 
@@ -88,8 +88,8 @@ func TestStubProvider_GameOver_OnlyEndTurn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Decide: %v", err)
 	}
-	if d.Type != "end_turn" {
-		t.Errorf("expected end_turn, got %s", d.Type)
+	if d.Type != "turn_end" {
+		t.Errorf("expected turn_end, got %s", d.Type)
 	}
 }
 
@@ -111,7 +111,7 @@ func TestStubProvider_EmptyHand_OnlyEndTurn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Decide: %v", err)
 	}
-	if d.Type != "end_turn" {
-		t.Errorf("expected end_turn with empty hand, got %s", d.Type)
+	if d.Type != "turn_end" {
+		t.Errorf("expected turn_end with empty hand, got %s", d.Type)
 	}
 }

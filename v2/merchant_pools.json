@@ -1,0 +1,43 @@
+{
+  "buy_card_units": [
+    "farmer",
+    "knight",
+    "red_ally",
+    "salvager",
+    "gardener",
+    "veteran",
+    "coach",
+    "farmer_lord",
+    "modifier_magnet"
+  ],
+  "buy_rare_units": [
+    "gardener",
+    "veteran",
+    "farmer_lord",
+    "salvager",
+    "red_ally",
+    "coach",
+    "modifier_magnet"
+  ],
+  "buy_modifier": [
+    "mod_plus1",
+    "mod_delete",
+    "mod_copy",
+    "mod_reroll"
+  ],
+  "buy_mystery_all": [
+    "farmer",
+    "knight",
+    "red_ally",
+    "salvager",
+    "gardener",
+    "veteran",
+    "coach",
+    "farmer_lord",
+    "modifier_magnet",
+    "mod_plus1",
+    "mod_delete",
+    "mod_copy",
+    "mod_reroll"
+  ]
+}

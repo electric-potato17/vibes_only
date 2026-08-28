@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Card Game Architecture</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font: 14px/1.5 system-ui, sans-serif; background: #0d1117; color: #e6edf3; padding: 24px; }
+  .container { max-width: 1200px; margin: 0 auto; }
+  h1 { font-size: 28px; margin-bottom: 8px; color: #f0f6fc; }
+  .subtitle { color: #8b949e; margin-bottom: 24px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+  .card { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 20px; }
+  .card h2 { font-size: 16px; margin-bottom: 12px; color: #f0f6fc; display: flex; align-items: center; gap: 8px; }
+  .card h2::before { content: attr(data-icon); font-size: 18px; }
+  .layer { font-size: 12px; color: #8b949e; margin-bottom: 12px; text-transform: uppercase; letter-spacing: 0.5px; }
+  ul { list-style: none; }
+  li { padding: 6px 0; border-bottom: 1px solid #21262d; font-size: 13px; }
+  li:last-child { border-bottom: none; }
+  .file { font-family: monospace; color: #79c0ff; }
+  .fn { font-family: monospace; color: #d2a8ff; }
+  .type { font-family: monospace; color: #ffa657; }
+  .arrow { text-align: center; color: #8b949e; font-size: 24px; margin: 8px 0; }
+  .flow { display: flex; flex-direction: column; gap: 8px; }
+  .flow-step { background: #1f2937; border: 1px solid #374151; border-radius: 6px; padding: 12px 16px; font-family: monospace; font-size: 12px; }
+  .flow-step span { color: #a5d6ff; }
+  .legend { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 24px; font-size: 12px; }
+  .legend-item { display: flex; align-items: center; gap: 6px; }
+  .legend-color { width: 12px; height: 12px; border-radius: 3px; }
+  @media (prefers-color-scheme: light) {
+    body { background: #f6f8fa; color: #24292e; }
+    .card { background: #fff; border-color: #d0d7de; }
+    .flow-step { background: #f3f4f6; border-color: #e5e7eb; }
+    li { border-color: #e1e4e8; }
+    h1 { color: #24292e; }
+    .subtitle { color: #656d76; }
+    .card h2 { color: #24292e; }
+    .layer { color: #656d76; }
+    .file { color: #0969da; }
+    .fn { color: #8250df; }
+    .type { color: #9a6700; }
+    .arrow { color: #656d76; }
+    .legend-color { border: 1px solid #d0d7de; }
+  }
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>🏗️ Card Game Backend Architecture</h1>
+  <p class="subtitle">Clean, modular, event-sourced Go backend — v2</p>
+
+  <!-- Data Flow -->
+  <div class="card" style="grid-column: 1 / -1;">
+    <h2 data-icon="🔄">Request → Response Flow</h2>
+    <div class="flow">
+      <div class="flow-step"><span>HTTP</span> POST /api/games/{id}/action → Server.handlePostAction</div>
+      <div class="flow-step"><span>Validate</span> payload → build game.Event (EventPlayHand \| EventTurnEnd \| EventBeforeDiscard)</div>
+      <div class="flow-step"><span>Store.ApplyAction</span> per-game lock → replay events → ValidateEvent → append → ProcessAll</div>
+      <div class="flow-step"><span>Engine</span> game.ProcessAll → card triggers → ghosts → scoring → PhaseGameOver?</div>
+      <div class="flow-step"><span>Return</span> *GameState + animation events → JSON response</div>
+    </div>
+  </div>
+
+  <!-- Package Overview -->
+  <div class="grid">
+    <div class="card">
+      <h2 data-icon="🎮">game/ — Engine Core</h2>
+      <div class="layer">Domain logic (no deps)</div>
+      <ul>
+        <li><span class="file">engine.go</span> — GameState, ProcessAll, ValidateEvent, RNG seed replay</li>
+        <li><span class="file">card.go</span> — Card registry, triggers, effects (salvager, gardener, farmer_lord, ghosts)</li>
+        <li><span class="file">state.go</span> — GameState, SideState, CardInstance, Phase constants</li>
+        <li><span class="file">config.go</span> — GameConfig (MaxPlayPerTurn=5, MaxBoardSize=7, WinScore=20, MaxChainDepth=8)</li>
+        <li><span class="file">ghost.go</span> — GhostEntry, RegisterGhost, ProcessGhosts, TickGhosts (pure functions)</li>
+        <li><span class="file">rng.go</span> — XorShift64, SimpleHash (deterministic replay)</li>
+        <li><span class="file">action.go</span> — PayloadInt helper only</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <h2 data-icon="💾">store/ — Persistence</h2>
+      <div class="layer">Interface + 2 impls</div>
+      <ul>
+        <li><span class="file">store.go</span> — Store interface (events, decks, shop, merchant, contacts)</li>
+        <li><span class="file">memory.go</span> — In-memory, per-game locks, deterministic RNG, merchant_pools.json</li>
+        <li><span class="file">postgres.go</span> — JSONB columns, transactional ApplyAction, same logic</li>
+        <li><span class="file">merchant_test.go</span> — 6 tests: visit, weights, buy_card, buy_pack, bless, contacts</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <h2 data-icon="🌐">api/ — HTTP Layer</h2>
+      <div class="layer">Thin adapter</div>
+      <ul>
+        <li><span class="file">server.go</span> — routes, handlers, ApplyAction delegation</li>
+        <li><span class="file">server_test.go</span> — FullGameFlow, Replay, GameOver, ShopCatalog, OpenPack, SellCard</li>
+        <li>Handlers: quickstart, state, replay, action, shop, merchant, contacts</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <h2 data-icon="🧪">testharness/ — AI Runners</h2>
+      <div class="layer">Deterministic providers</div>
+      <ul>
+        <li><span class="file">runner.go</span> — GameRunner, StateView, polling loop</li>
+        <li><span class="file">batch_runner.go</span> — RunBatch, worker pool, metrics aggregation</li>
+        <li><span class="file">providers.go</span> — StubProvider, RuleProvider, TempoProvider, ValueProvider, CardSynergyProvider (all thread-safe)</li>
+        <li><span class="file">integration_test.go</span> — Milestone tests (rule providers, batch runs)</li>
+      </ul>
+    </div>
+  </div>
+
+  <!-- Key Patterns -->
+  <div class="card" style="grid-column: 1 / -1;">
+    <h2 data-icon="🎯">Key Patterns</h2>
+    <ul style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 8px;">
+      <li><strong>Event Sourcing:</strong> Event log = source of truth; state derived by replay</li>
+      <li><strong>Deterministic Replay:</strong> SeedFromString(gameID) → identical shuffle every time</li>
+      <li><strong>Chain Triggers:</strong> EventScoreGained → other cards react, maxChainDepth=8</li>
+      <li><strong>Batch Hand Play:</strong> EventPlayHand takes hand_indices[], plays L→R, each emits EventCardPlayed</li>
+      <li><strong>Hand Reordering:</strong> Optional hand_order payload uses stable CardInstance IDs</li>
+      <li><strong>Ghost System:</strong> Duration>0 cards register GhostEntry on discard/play, fire on matching events for TurnsLeft turns</li>
+      <li><strong>Deck-Scoped Roguelite:</strong> Each deck = own currency, collection, ELO, merchant contacts</li>
+      <li><strong>Street Merchant:</strong> 6 archetypes, weighted RNG, 7 services, contacts modify weights/costs</li>
+    </ul>
+  </div>
+
+  <!-- Cleanup Status -->
+  <div class="card" style="grid-column: 1 / -1;">
+    <h2 data-icon="✅">Cleanup Status</h2>
+    <ul style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 8px;">
+      <li>✅ <strong>Duplication eliminated:</strong> UserActionToEvent removed; API builds Event directly (1:1 mapping)</li>
+      <li>✅ <strong>Config extracted:</strong> All magic numbers in game/config.go</li>
+      <li>✅ <strong>Ghost modular:</strong> game/ghost.go with pure functions + tests</li>
+      <li>✅ <strong>RNG shared:</strong> game/rng.go used by store + testharness</li>
+      <li>✅ <strong>Merchant data-driven:</strong> merchant_pools.json + shared helpers in store/store.go</li>
+      <li>✅ <strong>Thread-safe providers:</strong> Mutex on all testharness RNGs</li>
+      <li>✅ <strong>MemoryStore race fixed:</strong> s.mu protects map access in ApplyAction</li>
+      <li>✅ <strong>LLM provider removed:</strong> Flaky external deps gone; rule providers for CI</li>
+      <li>⏳ <strong>Run test suite:</strong> All backend tests should pass</li>
+    </ul>
+  </div>
+
+  <!-- Game Flow -->
+  <div class="card" style="grid-column: 1 / -1;">
+    <h2 data-icon="🎲">Game Flow (Confirmed)</h2>
+    <ul style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 8px;">
+      <li>1. Player A: Select up to 5 cards (hand_indices[]), submit play_hand</li>
+      <li>2. Engine plays L→R, each emits EventCardPlayed, triggers chain reactions</li>
+      <li>3. Score calculated, ghosts fire, turn ends</li>
+      <li>4. Player B: Select up to 5 cards, submit play_hand</li>
+      <li>5. Repeat until score ≥ 20 (WinScore)</li>
+      <li>✓ Hand reordering via optional hand_order payload (stable CardInstance IDs)</li>
+      <li>✓ Can play 1–5 cards; discard_hand_card for single card; end_turn to pass</li>
+    </ul>
+  </div>
+
+  <div class="legend">
+    <div class="legend-item"><span class="legend-color" style="background:#79c0ff"></span> File</div>
+    <div class="legend-item"><span class="legend-color" style="background:#d2a8ff"></span> Function</div>
+    <div class="legend-item"><span class="legend-color" style="background:#ffa657"></span> Type</div>
+    <div class="legend-item"><span class="legend-color" style="background:#3fb950"></span> Pure/Modular</div>
+    <div class="legend-item"><span class="legend-color" style="background:#f85149"></span> Removed</div>
+  </div>
+</div>
+</body>
+</html>

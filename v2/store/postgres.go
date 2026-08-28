@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash/fnv"
 	"math/big"
 	"strconv"
 	"time"
@@ -87,7 +86,7 @@ func (s *PostgresStore) GetOrCreatePlayer(ctx context.Context, username, passwor
 func (s *PostgresStore) CreateDeck(ctx context.Context, playerID, name string) (*DeckMeta, error) {
 	deckID := "d-" + newID(8)
 	_, err := s.pool.Exec(ctx,
-		`INSERT INTO decks (id, player_id, name, cards, coins, collection, matchmaking_elo) VALUES ($1, $2, $3, '{}', 0, '{}', 1000)`,
+		`INSERT INTO decks (id, player_id, name, cards, coins, collection, matchmaking_elo, contacts, merchant_visits, current_merchant) VALUES ($1, $2, $3, '{}', 0, '{}', 1000, '[]', 0, NULL)`,
 		deckID, playerID, name,
 	)
 	if err != nil {
@@ -98,11 +97,11 @@ func (s *PostgresStore) CreateDeck(ctx context.Context, playerID, name string) (
 
 func (s *PostgresStore) GetDeck(ctx context.Context, deckID string) (*DeckMeta, error) {
 	var d DeckMeta
-	var cardsRaw, collectionRaw []byte
+	var cardsRaw, collectionRaw, contactsRaw, merchantRaw []byte
 	err := s.pool.QueryRow(ctx,
-		`SELECT id, player_id, name, cards, coins, collection, matchmaking_elo, created_at, updated_at FROM decks WHERE id = $1`,
+		`SELECT id, player_id, name, cards, coins, collection, matchmaking_elo, contacts, merchant_visits, current_merchant, created_at, updated_at FROM decks WHERE id = $1`,
 		deckID,
-	).Scan(&d.ID, &d.PlayerID, &d.Name, &cardsRaw, &d.Coins, &collectionRaw, &d.MatchmakingElo, &d.CreatedAt, &d.UpdatedAt)
+	).Scan(&d.ID, &d.PlayerID, &d.Name, &cardsRaw, &d.Coins, &collectionRaw, &d.MatchmakingElo, &contactsRaw, &d.MerchantVisits, &merchantRaw, &d.CreatedAt, &d.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("deck %s not found", deckID)
 	}
@@ -111,12 +110,16 @@ func (s *PostgresStore) GetDeck(ctx context.Context, deckID string) (*DeckMeta, 
 	}
 	_ = json.Unmarshal(cardsRaw, &d.Cards)
 	_ = json.Unmarshal(collectionRaw, &d.Collection)
+	_ = json.Unmarshal(contactsRaw, &d.Contacts)
+	if len(merchantRaw) > 0 {
+		_ = json.Unmarshal(merchantRaw, &d.CurrentMerchant)
+	}
 	return &d, nil
 }
 
 func (s *PostgresStore) GetDecksForPlayer(ctx context.Context, playerID string) ([]*DeckMeta, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT id, player_id, name, cards, coins, collection, matchmaking_elo, created_at, updated_at FROM decks WHERE player_id = $1`,
+		`SELECT id, player_id, name, cards, coins, collection, matchmaking_elo, contacts, merchant_visits, current_merchant, created_at, updated_at FROM decks WHERE player_id = $1`,
 		playerID,
 	)
 	if err != nil {
@@ -127,12 +130,16 @@ func (s *PostgresStore) GetDecksForPlayer(ctx context.Context, playerID string) 
 	var out []*DeckMeta
 	for rows.Next() {
 		var d DeckMeta
-		var cardsRaw, collectionRaw []byte
-		if err := rows.Scan(&d.ID, &d.PlayerID, &d.Name, &cardsRaw, &d.Coins, &collectionRaw, &d.MatchmakingElo, &d.CreatedAt, &d.UpdatedAt); err != nil {
+		var cardsRaw, collectionRaw, contactsRaw, merchantRaw []byte
+		if err := rows.Scan(&d.ID, &d.PlayerID, &d.Name, &cardsRaw, &d.Coins, &collectionRaw, &d.MatchmakingElo, &contactsRaw, &d.MerchantVisits, &merchantRaw, &d.CreatedAt, &d.UpdatedAt); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal(cardsRaw, &d.Cards)
 		_ = json.Unmarshal(collectionRaw, &d.Collection)
+		_ = json.Unmarshal(contactsRaw, &d.Contacts)
+		if len(merchantRaw) > 0 {
+			_ = json.Unmarshal(merchantRaw, &d.CurrentMerchant)
+		}
 		out = append(out, &d)
 	}
 	return out, rows.Err()
@@ -458,13 +465,9 @@ func (s *PostgresStore) OpenPack(ctx context.Context, deckID, packType string) (
 }
 
 // simpleHash provides a deterministic hash for pack opening.
-// Not cryptographically secure, but deterministic for testing.
+// Uses game.SimpleHash for consistency across implementations.
 func simpleHash(deckID, packType string, index int) int {
-	h := fnv.New64a()
-	_, _ = h.Write([]byte(deckID))
-	_, _ = h.Write([]byte(packType))
-	_, _ = h.Write([]byte(fmt.Sprintf("%d", index)))
-	return int(h.Sum64())
+	return int(game.SimpleHash(deckID, packType, fmt.Sprintf("%d", index)))
 }
 
 // SellCard sells one copy of a card from the deck's collection.
@@ -559,12 +562,12 @@ func (s *PostgresStore) UpdateDeckElo(ctx context.Context, deckID string, delta 
 	return err
 }
 
-// ApplyAction performs an atomic read-validate-append for a game action.
+// ApplyAction performs an atomic read-validate-append for a game event.
 // Uses a database transaction to ensure atomicity.
 func (s *PostgresStore) ApplyAction(
 	ctx context.Context,
 	gameID string,
-	action game.UserAction,
+	ev game.Event,
 ) (*game.GameState, []game.Event, error) {
 	// Use a transaction for atomicity
 	tx, err := s.pool.Begin(ctx)
@@ -639,17 +642,12 @@ func (s *PostgresStore) ApplyAction(
 	initial = game.NewGameWithDeck(g.DeckKeys, seed)
 	game.ProcessAll(initial, events)
 
-	// Validate the action
-	if err := game.ValidateAction(initial, action); err != nil {
+	// Validate the event
+	if err := game.ValidateEvent(initial, ev); err != nil {
 		return nil, nil, err
 	}
 
-	// Convert action to event
-	newEvent := userActionToEvent(action)
-	if newEvent == nil {
-		return nil, nil, fmt.Errorf("failed to build event for action: %s", action.Type)
-	}
-
+	// Set seq on event
 	// Get next seq
 	var seq int
 	err = tx.QueryRow(ctx,
@@ -660,22 +658,22 @@ func (s *PostgresStore) ApplyAction(
 	}
 
 	// Append the event
-	newEvent.Seq = seq
-	payload, err := json.Marshal(newEvent)
+	ev.Seq = seq
+	payload, err := json.Marshal(ev)
 	if err != nil {
 		return nil, nil, fmt.Errorf("marshal event: %w", err)
 	}
 
 	_, err = tx.Exec(ctx,
 		`INSERT INTO game_log (game_id, seq, player, event_type, event_data) VALUES ($1, $2, $3, $4, $5)`,
-		gameID, seq, newEvent.Player, newEvent.Type, payload,
+		gameID, seq, ev.Player, ev.Type, payload,
 	)
 	if err != nil {
 		return nil, nil, fmt.Errorf("insert event: %w", err)
 	}
 
 	// Process the new event to get animation events
-	animEvents := game.ProcessAll(initial, []game.Event{*newEvent})
+	animEvents := game.ProcessAll(initial, []game.Event{ev})
 
 	if err := tx.Commit(ctx); err != nil {
 		return nil, nil, fmt.Errorf("commit transaction: %w", err)
@@ -714,4 +712,539 @@ func newID(n int) string {
 
 func newGameID() string {
 	return "g-" + newID(6)
+}
+
+// ─── Service Executions (Postgres) ──────────────────────────────────────────────
+
+func (s *PostgresStore) executeBuyCardPostgres(ctx context.Context, tx pgx.Tx, deckID string, cost int, rng *game.XorShift64) *ServiceResult {
+	units := []string{"farmer", "knight", "red_ally", "salvager", "gardener", "veteran", "coach", "farmer_lord", "modifier_magnet"}
+	card := units[rng.IntN(len(units))]
+
+	_, err := tx.Exec(ctx,
+		`UPDATE decks SET collection = jsonb_set(
+			COALESCE(collection, '{}'),
+			'{` + card + `}',
+			COALESCE((collection->>` + card + `)::int, 0) + 1
+		) WHERE id = $1`,
+		deckID,
+	)
+	if err != nil {
+		return &ServiceResult{Success: false, Message: err.Error()}
+	}
+
+	return &ServiceResult{
+		Success:     true,
+		Message:     fmt.Sprintf("Purchased %s for %d💰", card, cost),
+		CoinsChange: -cost,
+		CardsGained: []string{card},
+	}
+}
+
+func (s *PostgresStore) executeSellFromDeckPostgres(ctx context.Context, tx pgx.Tx, deckID string, cost int, rng *game.XorShift64) *ServiceResult {
+	var cardsRaw []byte
+	err := tx.QueryRow(ctx, `SELECT cards FROM decks WHERE id = $1`, deckID).Scan(&cardsRaw)
+	if err != nil {
+		return &ServiceResult{Success: false, Message: err.Error()}
+	}
+	var deck map[string]int
+	_ = json.Unmarshal(cardsRaw, &deck)
+
+	deckKeys := make([]string, 0)
+	for k, v := range deck {
+		for i := 0; i < v; i++ {
+			deckKeys = append(deckKeys, k)
+		}
+	}
+
+	if len(deckKeys) == 0 {
+		return &ServiceResult{Success: false, Message: "Deck is empty, cost refunded", CoinsChange: 0}
+	}
+
+	rng.Shuffle(len(deckKeys), func(i, j int) { deckKeys[i], deckKeys[j] = deckKeys[j], deckKeys[i] })
+	drawCount := 3
+	if len(deckKeys) < 3 {
+		drawCount = len(deckKeys)
+	}
+	drawn := deckKeys[:drawCount]
+
+	soldCard := drawn[0]
+	sellValue := cardSellValue(soldCard)
+
+	newDeck := make(map[string]int)
+	for _, k := range deckKeys {
+		newDeck[k]++
+	}
+	newDeck[soldCard]--
+	if newDeck[soldCard] <= 0 {
+		delete(newDeck, soldCard)
+	}
+	newDeckJSON, _ := json.Marshal(newDeck)
+
+	_, err = tx.Exec(ctx,
+		`UPDATE decks SET cards = $1, coins = coins + $2 WHERE id = $3`,
+		newDeckJSON, sellValue-cost, deckID,
+	)
+	if err != nil {
+		return &ServiceResult{Success: false, Message: err.Error()}
+	}
+
+	return &ServiceResult{
+		Success:     true,
+		Message:     fmt.Sprintf("Drew %d, sold %s for %d💰 (paid %d💰)", drawCount, soldCard, sellValue, cost),
+		CoinsChange: sellValue - cost,
+		CardSold:    soldCard,
+		CardsGained: drawn[1:],
+	}
+}
+
+func (s *PostgresStore) executeBlessCardPostgres(ctx context.Context, tx pgx.Tx, deckID string, cost int, blessPool []string, rng *game.XorShift64) *ServiceResult {
+	var collectionRaw []byte
+	err := tx.QueryRow(ctx, `SELECT collection FROM decks WHERE id = $1`, deckID).Scan(&collectionRaw)
+	if err != nil {
+		return &ServiceResult{Success: false, Message: err.Error()}
+	}
+	var collection map[string]int
+	_ = json.Unmarshal(collectionRaw, &collection)
+
+	if len(collection) == 0 {
+		return &ServiceResult{Success: false, Message: "No cards to bless, cost refunded", CoinsChange: 0}
+	}
+
+	var cards []string
+	for k, v := range collection {
+		for i := 0; i < v; i++ {
+			cards = append(cards, k)
+		}
+	}
+	if len(cards) == 0 {
+		return &ServiceResult{Success: false, Message: "No cards to bless, cost refunded", CoinsChange: 0}
+	}
+
+	target := cards[rng.IntN(len(cards))]
+	modifier := blessPool[rng.IntN(len(blessPool))]
+
+	collection[target]--
+	if collection[target] <= 0 {
+		delete(collection, target)
+	}
+	collection[modifier]++
+
+	collectionJSON, _ := json.Marshal(collection)
+	_, err = tx.Exec(ctx,
+		`UPDATE decks SET collection = $1 WHERE id = $2`,
+		collectionJSON, deckID,
+	)
+	if err != nil {
+		return &ServiceResult{Success: false, Message: err.Error()}
+	}
+
+	return &ServiceResult{
+		Success:      true,
+		Message:      fmt.Sprintf("Blessed %s with %s!", target, modifier),
+		CoinsChange:  -cost,
+		CardBlessed:  target,
+		ModifierUsed: modifier,
+	}
+}
+
+func (s *PostgresStore) executeBuyRarePostgres(ctx context.Context, tx pgx.Tx, deckID string, cost int, rng *game.XorShift64) *ServiceResult {
+	rares := []string{"gardener", "veteran", "farmer_lord", "salvager", "red_ally", "coach", "modifier_magnet"}
+	card := rares[rng.IntN(len(rares))]
+
+	_, err := tx.Exec(ctx,
+		`UPDATE decks SET collection = jsonb_set(
+			COALESCE(collection, '{}'),
+			'{` + card + `}',
+			COALESCE((collection->>` + card + `)::int, 0) + 1
+		) WHERE id = $1`,
+		deckID,
+	)
+	if err != nil {
+		return &ServiceResult{Success: false, Message: err.Error()}
+	}
+
+	return &ServiceResult{
+		Success:     true,
+		Message:     fmt.Sprintf("Purchased rare %s for %d💰", card, cost),
+		CoinsChange: -cost,
+		CardsGained: []string{card},
+	}
+}
+
+func (s *PostgresStore) executeBuyModifierPostgres(ctx context.Context, tx pgx.Tx, deckID string, cost int, rng *game.XorShift64) *ServiceResult {
+	mods := []string{"mod_plus1", "mod_delete", "mod_copy", "mod_reroll"}
+	card := mods[rng.IntN(len(mods))]
+
+	_, err := tx.Exec(ctx,
+		`UPDATE decks SET collection = jsonb_set(
+			COALESCE(collection, '{}'),
+			'{` + card + `}',
+			COALESCE((collection->>` + card + `)::int, 0) + 1
+		) WHERE id = $1`,
+		deckID,
+	)
+	if err != nil {
+		return &ServiceResult{Success: false, Message: err.Error()}
+	}
+
+	return &ServiceResult{
+		Success:     true,
+		Message:     fmt.Sprintf("Purchased modifier %s for %d💰", card, cost),
+		CoinsChange: -cost,
+		CardsGained: []string{card},
+	}
+}
+
+func (s *PostgresStore) executeBuyMysteryPostgres(ctx context.Context, tx pgx.Tx, deckID string, cost int, rng *game.XorShift64) *ServiceResult {
+	allCards := []string{"farmer", "knight", "red_ally", "salvager", "gardener", "veteran", "coach", "farmer_lord", "modifier_magnet", "mod_plus1", "mod_delete", "mod_copy", "mod_reroll"}
+	card := allCards[rng.IntN(len(allCards))]
+
+	_, err := tx.Exec(ctx,
+		`UPDATE decks SET collection = jsonb_set(
+			COALESCE(collection, '{}'),
+			'{` + card + `}',
+			COALESCE((collection->>` + card + `)::int, 0) + 1
+		) WHERE id = $1`,
+		deckID,
+	)
+	if err != nil {
+		return &ServiceResult{Success: false, Message: err.Error()}
+	}
+
+	return &ServiceResult{
+		Success:     true,
+		Message:     fmt.Sprintf("Mystery card: %s for %d💰", card, cost),
+		CoinsChange: -cost,
+		CardsGained: []string{card},
+	}
+}
+
+func (s *PostgresStore) executeBuyPackPostgres(ctx context.Context, tx pgx.Tx, deckID string, cost int, packType string, rng *game.XorShift64) *ServiceResult {
+	var pack *PackInfo
+	for i := range packCatalog {
+		if packCatalog[i].Type == packType {
+			pack = &packCatalog[i]
+			break
+		}
+	}
+	if pack == nil {
+		return &ServiceResult{Success: false, Message: "Unknown pack type: " + packType}
+	}
+
+	obtained := make([]string, pack.CardCount)
+	for i := 0; i < pack.CardCount; i++ {
+		idx := rng.IntN(len(pack.Pool))
+		obtained[i] = pack.Pool[idx]
+	}
+
+	for _, key := range obtained {
+		_, err := tx.Exec(ctx,
+			`UPDATE decks SET collection = jsonb_set(
+				COALESCE(collection, '{}'),
+				'{` + key + `}',
+				COALESCE((collection->>` + key + `)::int, 0) + 1
+			) WHERE id = $1`,
+			deckID,
+		)
+		if err != nil {
+			return &ServiceResult{Success: false, Message: err.Error()}
+		}
+	}
+
+	return &ServiceResult{
+		Success:     true,
+		Message:     fmt.Sprintf("Opened %s pack: %d cards", packType, len(obtained)),
+		CoinsChange: -cost,
+		CardsGained: obtained,
+	}
+}
+
+// ─── Street Merchant ────────────────────────────────────────────────────────────
+
+func (s *PostgresStore) GetMerchantVisit(ctx context.Context, deckID string) (*MerchantVisit, error) {
+	// Get deck to access contacts and merchant_visits
+	d, err := s.GetDeck(ctx, deckID)
+	if err != nil {
+		return nil, err
+	}
+
+	// Generate deterministic seed: hash of deckID + visit counter
+	visitSeed := game.SimpleHash(deckID, fmt.Sprintf("%d", d.MerchantVisits))
+
+	// Increment visit counter in DB
+	_, err = s.pool.Exec(ctx,
+		`UPDATE decks SET merchant_visits = merchant_visits + 1 WHERE id = $1`,
+		deckID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("increment merchant_visits: %w", err)
+	}
+
+	// Build weights with contact modifiers
+	weights := map[MerchantType]float64{
+		MerchantPeddler:   0.30,
+		MerchantScavenger: 0.15,
+		MerchantBlesser:   0.15,
+		MerchantFence:     0.15,
+		MerchantCurio:     0.15,
+		MerchantGambler:   0.10,
+	}
+
+	for _, c := range d.Contacts {
+		switch c {
+		case "contact_fence":
+			weights[MerchantFence] *= 2.0
+		case "contact_blesser":
+			weights[MerchantBlesser] *= 2.0
+		case "contact_scavenger":
+			weights[MerchantScavenger] *= 2.0
+		}
+	}
+
+	// Roll merchant type using deterministic RNG
+	rng := game.NewXorShift64(visitSeed)
+	merchantType := rollMerchantType(weights, rng)
+
+	// Pick name and dialogue
+	name := merchantNames[merchantType][rng.IntN(len(merchantNames[merchantType]))]
+	dialogue := merchantDialogues[merchantType][rng.IntN(len(merchantDialogues[merchantType]))]
+
+	// Generate services
+	services := generateServices(merchantType, d.Contacts, rng)
+
+	// Apply extra_service contact
+	hasExtra := false
+	for _, c := range d.Contacts {
+		if c == "extra_service" {
+			hasExtra = true
+			break
+		}
+	}
+	if hasExtra && len(services) < 4 {
+		services = append(services, generateServices(merchantType, d.Contacts, rng)...)
+	}
+
+	visit := &MerchantVisit{
+		DeckID:   deckID,
+		Type:     merchantType,
+		Name:     name,
+		Dialogue: dialogue,
+		Services: services,
+		Seed:     visitSeed,
+	}
+
+	// Store current visit on deck
+	visitJSON, _ := json.Marshal(visit)
+	_, err = s.pool.Exec(ctx,
+		`UPDATE decks SET current_merchant = $1 WHERE id = $2`,
+		visitJSON, deckID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("store current_merchant: %w", err)
+	}
+
+	return visit, nil
+}
+
+func (s *PostgresStore) ExecuteMerchantService(ctx context.Context, deckID string, serviceIndex int) (*MerchantVisit, *ServiceResult, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("begin transaction: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback(ctx)
+	}()
+
+	// Get deck with current merchant
+	var d DeckMeta
+	var contactsRaw, merchantRaw []byte
+	err = tx.QueryRow(ctx,
+		`SELECT id, coins, contacts, current_merchant FROM decks WHERE id = $1`,
+		deckID,
+	).Scan(&d.ID, &d.Coins, &contactsRaw, &merchantRaw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil, fmt.Errorf("deck %s not found", deckID)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	_ = json.Unmarshal(contactsRaw, &d.Contacts)
+	if len(merchantRaw) > 0 {
+		_ = json.Unmarshal(merchantRaw, &d.CurrentMerchant)
+	}
+
+	visit := d.CurrentMerchant
+	if visit == nil {
+		return nil, nil, fmt.Errorf("no active merchant visit")
+	}
+	if serviceIndex < 0 || serviceIndex >= len(visit.Services) {
+		return nil, nil, fmt.Errorf("invalid service index")
+	}
+
+	service := visit.Services[serviceIndex]
+
+	// Apply discount_all contact
+	cost := service.Cost
+	for _, c := range d.Contacts {
+		if c == "discount_all" {
+			cost = int(float64(cost) * 0.8)
+			break
+		}
+	}
+
+	// Check coins
+	if d.Coins < cost {
+		return visit, &ServiceResult{
+			Success: false,
+			Message: fmt.Sprintf("Not enough coins: need %d, have %d", cost, d.Coins),
+		}, nil
+	}
+
+	// Execute service
+	var result *ServiceResult
+	switch service.Type {
+	case ServiceBuyCard:
+		result = s.executeBuyCardPostgres(ctx, tx, deckID, cost, game.NewXorShift64(visit.Seed+uint64(serviceIndex)))
+	case ServiceSellFromDeck:
+		result = s.executeSellFromDeckPostgres(ctx, tx, deckID, cost, game.NewXorShift64(visit.Seed+uint64(serviceIndex)))
+	case ServiceBlessCard:
+		result = s.executeBlessCardPostgres(ctx, tx, deckID, cost, service.BlessPool, game.NewXorShift64(visit.Seed+uint64(serviceIndex)))
+	case ServiceBuyRare:
+		result = s.executeBuyRarePostgres(ctx, tx, deckID, cost, game.NewXorShift64(visit.Seed+uint64(serviceIndex)))
+	case ServiceBuyModifier:
+		result = s.executeBuyModifierPostgres(ctx, tx, deckID, cost, game.NewXorShift64(visit.Seed+uint64(serviceIndex)))
+	case ServiceBuyMystery:
+		result = s.executeBuyMysteryPostgres(ctx, tx, deckID, cost, game.NewXorShift64(visit.Seed+uint64(serviceIndex)))
+	case ServiceBuyPack:
+		result = s.executeBuyPackPostgres(ctx, tx, deckID, cost, service.PackType, game.NewXorShift64(visit.Seed+uint64(serviceIndex)))
+	default:
+		return visit, &ServiceResult{Success: false, Message: "Unknown service type"}, nil
+	}
+
+	// Deduct coins
+	_, err = tx.Exec(ctx,
+		`UPDATE decks SET coins = coins - $1 WHERE id = $2`,
+		cost, deckID,
+	)
+	if err != nil {
+		return nil, nil, fmt.Errorf("deduct coins: %w", err)
+	}
+
+	// Consume service slot
+	visit.Services = append(visit.Services[:serviceIndex], visit.Services[serviceIndex+1:]...)
+	visitJSON, _ := json.Marshal(visit)
+	_, err = tx.Exec(ctx,
+		`UPDATE decks SET current_merchant = $1 WHERE id = $2`,
+		visitJSON, deckID,
+	)
+	if err != nil {
+		return nil, nil, fmt.Errorf("update current_merchant: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, nil, fmt.Errorf("commit transaction: %w", err)
+	}
+
+	return visit, result, nil
+}
+
+func (s *PostgresStore) GetContacts(ctx context.Context, deckID string) ([]string, error) {
+	d, err := s.GetDeck(ctx, deckID)
+	if err != nil {
+		return nil, err
+	}
+	if d.Contacts == nil {
+		return []string{}, nil
+	}
+	contacts := make([]string, len(d.Contacts))
+	copy(contacts, d.Contacts)
+	return contacts, nil
+}
+
+func (s *PostgresStore) BuyContact(ctx context.Context, deckID string, contactID string) error {
+	// Find contact in catalog
+	var contact *MerchantContact
+	for i := range contactCatalog {
+		if contactCatalog[i].ID == contactID {
+			contact = &contactCatalog[i]
+			break
+		}
+	}
+	if contact == nil {
+		return fmt.Errorf("unknown contact: %s", contactID)
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin transaction: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback(ctx)
+	}()
+
+	// Get deck coins and contacts
+	var d DeckMeta
+	var contactsRaw []byte
+	err = tx.QueryRow(ctx,
+		`SELECT coins, contacts FROM decks WHERE id = $1`,
+		deckID,
+	).Scan(&d.Coins, &contactsRaw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("deck %s not found", deckID)
+	}
+	if err != nil {
+		return err
+	}
+	_ = json.Unmarshal(contactsRaw, &d.Contacts)
+
+	// Check if already owned
+	for _, c := range d.Contacts {
+		if c == contactID {
+			return fmt.Errorf("contact already owned")
+		}
+	}
+
+	// Check prerequisites
+	for _, req := range contact.Requires {
+		hasReq := false
+		for _, owned := range d.Contacts {
+			if owned == req {
+				hasReq = true
+				break
+			}
+		}
+		if !hasReq {
+			return fmt.Errorf("prerequisite not met: %s", req)
+		}
+	}
+
+	// Check coins
+	if d.Coins < contact.Cost {
+		return fmt.Errorf("not enough coins: need %d, have %d", contact.Cost, d.Coins)
+	}
+
+	// Deduct coins
+	_, err = tx.Exec(ctx,
+		`UPDATE decks SET coins = coins - $1 WHERE id = $2`,
+		contact.Cost, deckID,
+	)
+	if err != nil {
+		return fmt.Errorf("deduct coins: %w", err)
+	}
+
+	// Add contact
+	if d.Contacts == nil {
+		d.Contacts = []string{}
+	}
+	d.Contacts = append(d.Contacts, contactID)
+	contactsJSON, _ := json.Marshal(d.Contacts)
+	_, err = tx.Exec(ctx,
+		`UPDATE decks SET contacts = $1 WHERE id = $2`,
+		contactsJSON, deckID,
+	)
+	if err != nil {
+		return fmt.Errorf("update contacts: %w", err)
+	}
+
+	return tx.Commit(ctx)
 }

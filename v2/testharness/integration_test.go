@@ -69,7 +69,15 @@ func TestHarness_Integration(t *testing.T) {
 	}
 
 	// Create a game with combined deck
-	gid, err := s.CreateGameWithDeck(ctx, [2]string{d1.ID, d2.ID}, nil)
+	// Build combined deck from the composition
+	deckComp := store.Deck{"farmer": 30, "knight": 20}
+	var deckKeys []string
+	for k, v := range deckComp {
+		for i := 0; i < v; i++ {
+			deckKeys = append(deckKeys, k)
+		}
+	}
+	gid, err := s.CreateGameWithDeck(ctx, [2]string{d1.ID, d2.ID}, deckKeys)
 	if err != nil {
 		t.Fatalf("create game: %v", err)
 	}
@@ -146,8 +154,8 @@ func TestHarness_MultipleGames(t *testing.T) {
 	// Create decks
 	d1, _ := s.CreateDeck(ctx, p1.ID, "Deck 1")
 	d2, _ := s.CreateDeck(ctx, p2.ID, "Deck 2")
-	s.SaveDeckCards(ctx, d1.ID, store.Deck{"farmer": 20, "knight": 10})
-	s.SaveDeckCards(ctx, d2.ID, store.Deck{"farmer": 20, "knight": 10})
+	s.SaveDeckCards(ctx, d1.ID, store.Deck{"farmer": 30, "knight": 20})
+	s.SaveDeckCards(ctx, d2.ID, store.Deck{"farmer": 30, "knight": 20})
 
 	runner := NewGameRunner(ts.URL)
 
@@ -212,12 +220,20 @@ func TestHarness_Evaluator(t *testing.T) {
 
 	d1, _ := s.CreateDeck(ctx, p1.ID, "Deck 1")
 	d2, _ := s.CreateDeck(ctx, p2.ID, "Deck 2")
-	s.SaveDeckCards(ctx, d1.ID, store.Deck{"farmer": 20, "knight": 10})
-	s.SaveDeckCards(ctx, d2.ID, store.Deck{"farmer": 20, "knight": 10})
+	s.SaveDeckCards(ctx, d1.ID, store.Deck{"farmer": 30, "knight": 20})
+	s.SaveDeckCards(ctx, d2.ID, store.Deck{"farmer": 30, "knight": 20})
 
 	runner := NewGameRunner(ts.URL)
 
-	gid, err := s.CreateGameWithDeck(ctx, [2]string{d1.ID, d2.ID}, nil)
+	// Build combined deck from the composition
+	deckComp := store.Deck{"farmer": 30, "knight": 20}
+	var deckKeys []string
+	for k, v := range deckComp {
+		for i := 0; i < v; i++ {
+			deckKeys = append(deckKeys, k)
+		}
+	}
+	gid, err := s.CreateGameWithDeck(ctx, [2]string{d1.ID, d2.ID}, deckKeys)
 	if err != nil {
 		t.Fatalf("create game: %v", err)
 	}
@@ -1078,7 +1094,7 @@ func TestMilestone5_NPlayersDynamicMatchmaking(t *testing.T) {
 	gameRecords := make([]GameRecord, 0, numGames)
 
 	// Simple RNG for dynamic pairing (separate from game RNG)
-	pairRNG := newXorShift64(999999)
+	pairRNG := game.NewXorShift64(999999)
 
 	for gameNum := 1; gameNum <= numGames; gameNum++ {
 		t.Logf("===== GAME %d =====", gameNum)
@@ -1091,7 +1107,7 @@ func TestMilestone5_NPlayersDynamicMatchmaking(t *testing.T) {
 		}
 		// Fisher-Yates shuffle using pairRNG
 		for i := numPlayers - 1; i > 0; i-- {
-			j := pairRNG.intn(i + 1)
+			j := pairRNG.IntN(i + 1)
 			indices[i], indices[j] = indices[j], indices[i]
 		}
 		p1, p2 := indices[0], indices[1]
@@ -1581,4 +1597,108 @@ func TestMilestone6_EloMatchmaking(t *testing.T) {
 	}
 
 	t.Logf("Milestone 6 complete: %d players, %d games, ELO matchmaking, all deterministic ✓", numPlayers, numGames)
+}
+
+// TestMilestone7_RuleProviders tests rule-based AI players.
+// Uses deterministic providers for reproducible CI runs.
+func TestMilestone7_RuleProviders(t *testing.T) {
+	s := store.NewMemoryStore()
+	server := api.NewServer(s)
+	ts := httptest.NewServer(server)
+	defer ts.Close()
+
+	ctx := context.Background()
+
+	// Create two players
+	p1, err := s.GetOrCreatePlayer(ctx, "rule_p1", "pass")
+	if err != nil {
+		t.Fatalf("create player 1: %v", err)
+	}
+	p2, err := s.GetOrCreatePlayer(ctx, "rule_p2", "pass")
+	if err != nil {
+		t.Fatalf("create player 2: %v", err)
+	}
+
+	// Create decks
+	d1, err := s.CreateDeck(ctx, p1.ID, "Rule Deck 1")
+	if err != nil {
+		t.Fatalf("create deck 1: %v", err)
+	}
+	d2, err := s.CreateDeck(ctx, p2.ID, "Rule Deck 2")
+	if err != nil {
+		t.Fatalf("create deck 2: %v", err)
+	}
+
+	initialDeck := store.Deck{"farmer": 15, "knight": 10}
+	err = s.SaveDeckCards(ctx, d1.ID, initialDeck)
+	if err != nil {
+		t.Fatalf("save deck 1: %v", err)
+	}
+	err = s.SaveDeckCards(ctx, d2.ID, initialDeck)
+	if err != nil {
+		t.Fatalf("save deck 2: %v", err)
+	}
+
+	// Build combined deck
+	var combinedDeck []string
+	for k, v := range initialDeck {
+		for i := 0; i < v; i++ {
+			combinedDeck = append(combinedDeck, k)
+		}
+	}
+	for k, v := range initialDeck {
+		for i := 0; i < v; i++ {
+			combinedDeck = append(combinedDeck, k)
+		}
+	}
+
+	// Use rule-based providers: aggressive vs conservative
+	prov0 := NewRuleProvider("aggressive")
+	prov1 := NewRuleProvider("conservative")
+
+	runner := NewGameRunner(ts.URL)
+
+	// Run 5 games
+	numGames := 5
+	wins := [2]int{0, 0}
+
+	for gameNum := 0; gameNum < numGames; gameNum++ {
+		gid, err := s.CreateGameWithDeck(ctx, [2]string{d1.ID, d2.ID}, combinedDeck)
+		if err != nil {
+			t.Fatalf("create game %d: %v", gameNum, err)
+		}
+
+		seed := game.SeedFromString(gid)
+		startEvent := game.Event{
+			Seq:    0, Type: game.EventGameStart, Player: -1, Detail: fmt.Sprintf("rule game %d", gameNum),
+			Payload: map[string]any{"shuffle_seed": fmt.Sprintf("%d", seed)},
+		}
+		if err := s.AppendEvent(ctx, gid, startEvent); err != nil {
+			t.Fatalf("append start event: %v", err)
+		}
+
+		t.Logf("===== GAME %d (ID: %s) =====", gameNum+1, gid)
+
+		result, err := runner.Run(ctx, gid, prov0, prov1, nil)
+		if err != nil {
+			t.Logf("game %d runner error: %v", gameNum, err)
+			continue
+		}
+		if result.Error != nil {
+			t.Logf("game %d error: %v", gameNum, result.Error)
+			continue
+		}
+
+		t.Logf("Game %d: winner=p%d, turns=%d, scores=[%d,%d]",
+			gameNum+1, result.Winner+1, result.Turns, result.FinalScores[0], result.FinalScores[1])
+
+		wins[result.Winner]++
+	}
+
+	t.Logf("===== RULE PROVIDER RESULTS (%d games) =====", numGames)
+	t.Logf("Aggressive wins: %d, Conservative wins: %d", wins[0], wins[1])
+	// Aggressive should win more often with this deck
+	if wins[0] < wins[1] {
+		t.Logf("Note: Conservative won more - variance expected")
+	}
 }

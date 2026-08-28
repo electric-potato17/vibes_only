@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>Card Game Backend Architecture</title>
+<style>
+  :root { --bg:#1a1a2e; --fg:#e8e8e8; --muted:#888; --accent:#00d4aa; --accent2:#ff6b6b; --card:#22223b; --border:#3a3a5a; --arrow:#666; }
+  @media (prefers-color-scheme: light) { :root { --bg:#f5f5f5; --fg:#222; --muted:#666; --card:#fff; --border:#ddd; --arrow:#999; } }
+  body { font-family:system-ui,sans-serif; background:var(--bg); color:var(--fg); margin:0; padding:2rem; line-height:1.6; }
+  h1 { font-size:1.8rem; margin-bottom:0.5rem; }
+  .subtitle { color:var(--muted); margin-bottom:2rem; }
+  .legend { display:flex; gap:1rem; flex-wrap:wrap; margin-bottom:1.5rem; font-size:0.85rem; }
+  .legend-item { display:flex; align-items:center; gap:0.4rem; }
+  .legend-box { width:14px; height:14px; border-radius:3px; }
+  .flow { display:flex; flex-direction:column; gap:1.5rem; }
+  .layer { background:var(--card); border:1px solid var(--border); border-radius:8px; padding:1.5rem; position:relative; }
+  .layer-title { font-weight:600; font-size:1.1rem; margin-bottom:1rem; display:flex; align-items:center; gap:0.5rem; }
+  .layer-title::before { content:""; width:4px; height:1.2em; background:var(--accent); border-radius:2px; }
+  .components { display:flex; flex-wrap:wrap; gap:0.75rem; }
+  .component { background:var(--bg); border:1px solid var(--border); border-radius:6px; padding:0.5rem 1rem; font-size:0.9rem; position:relative; }
+  .component:hover { border-color:var(--accent); }
+  .component.arrow::after { content:"→"; color:var(--arrow); margin-left:0.5rem; }
+  .arrows { margin-top:1rem; font-size:0.85rem; color:var(--muted); }
+  .arrows code { background:var(--bg); padding:0.1rem 0.3rem; border-radius:3px; }
+  .note { background:rgba(255,107,107,0.1); border-left:3px solid var(--accent2); padding:0.75rem 1rem; margin-top:1rem; border-radius:0 6px 6px 0; font-size:0.85rem; }
+  .note.good { background:rgba(0,212,170,0.1); border-left-color:var(--accent); }
+  .diagram { font-family:monospace; font-size:0.75rem; background:var(--card); border:1px solid var(--border); border-radius:8px; padding:1.5rem; overflow-x:auto; white-space:pre; line-height:1.4; }
+  .section { margin-top:2.5rem; }
+  .section h2 { font-size:1.3rem; border-bottom:1px solid var(--border); padding-bottom:0.5rem; }
+  .issue { border-left:3px solid var(--accent2); background:rgba(255,107,107,0.08); padding:1rem; margin:1rem 0; border-radius:0 6px 6px 0; }
+  .issue h4 { margin:0 0 0.5rem 0; color:var(--accent2); }
+  .improvement { border-left:3px solid var(--accent); background:rgba(0,212,170,0.08); padding:1rem; margin:1rem 0; border-radius:0 6px 6px 0; }
+  .improvement h4 { margin:0 0 0.5rem 0; color:var(--accent); }
+  table { width:100%; border-collapse:collapse; font-size:0.85rem; }
+  th, td { padding:0.5rem; text-align:left; border-bottom:1px solid var(--border); }
+  th { color:var(--muted); font-weight:500; }
+  tr:hover td { background:rgba(255,255,255,0.02); }
+</style>
+</head>
+<body>
+<h1>Card Game Backend Architecture</h1>
+<p class="subtitle">v2 — Event-sourced, deterministic replay, deck-scoped roguelite progression</p>
+
+<div class="legend">
+  <div class="legend-item"><div class="legend-box" style="background:#22223b;border:1px solid #3a3a5a"></div>Package / Module</div>
+  <div class="legend-item"><div class="legend-box" style="background:#00d4aa33;border:1px solid #00d4aa"></div>Core Domain (game/)</div>
+  <div class="legend-item"><div class="legend-box" style="background:#ff6b6b33;border:1px solid #ff6b6b"></div>Storage (store/)</div>
+  <div class="legend-item"><div class="legend-box" style="background:#ffa50033;border:1px solid #ffa500"></div>API / Transport (api/)</div>
+  <div class="legend-item"><div class="legend-box" style="background:#8888ff33;border:1px solid #8888ff"></dict>Test Harness (testharness/)</div>
+</div>
+
+<div class="flow">
+  <div class="layer">
+    <div class="layer-title" style="color:#00d4aa">game/ — Core Domain (Pure, No I/O)</div>
+    <div class="components">
+      <div class="component">state.go<br><small>GameState, SideState, factories</small></div>
+      <div class="component">engine.go<br><small>ProcessAll, event loop, card actions</small></div>
+      <div class="component">card.go<br><small>CardInstance, templates, effects</small></div>
+      <div class="component">action.go<br><small>UserAction, UserActionToEvent, PayloadInt</small></div>
+      <div class="component">config.go<br><small>GameConfig, DefaultConfig</small></div>
+      <div class="component">ghost.go<br><small>GhostEntry, RegisterGhost, ProcessGhosts, TickGhosts</small></div>
+    </div>
+    <div class="arrows">Pure functions. No mutexes, no DB, no HTTP. Deterministic given same seed + event log.</div>
+  </div>
+
+  <div class="layer">
+    <div class="layer-title" style="color:#ff6b6b">store/ — Persistence Abstraction</div>
+    <div class="components">
+      <div class="component">store.go<br><small>Store interface, shared types (Deck, MerchantVisit, etc.)</small></div>
+      <div class="component">memory.go<br><small>MemoryStore — full implementation, in-memory</small></div>
+      <div class="component">postgres.go<br><small>PostgresStore — game events ✓, merchant ✗ (stubs)</small></div>
+    </div>
+    <div class="arrows">MemoryStore: all features. PostgresStore: game events OK; merchant/contacts/coins/collection/elo <b>stubbed</b>.</div>
+  </div>
+
+  <div class="layer">
+    <div class="layer-title" style="color:#ffa500">api/ — HTTP Transport</div>
+    <div class="components">
+      <div class="component">server.go<br><small>handlePostAction, handleGetState, handleReplay</small></div>
+      <div class="component">server.go<br><small>Shop: /catalog, /open-pack, /sell, /collection, /currency, /deck</small></div>
+      <div class="component">server.go<br><small>Merchant: /merchant, /merchant/service, /contacts, /contacts (POST)</small></div>
+    </div>
+    <div class="arrows">Handlers → Store methods. <code>loadState</code> replays event log. <code>ApplyAction</code> = atomic read-validate-append.</div>
+  </div>
+
+  <div class="layer">
+    <div class="layer-title" style="color:#8888ff">testharness/ — Integration & LLM Evaluation</div>
+    <div class="components">
+      <div class="component">runner.go<br><small>GameRunner — drives full games via API</small></div>
+      <div class="component">providers.go<br><small>RuleProvider, LLMProvider interfaces</small></div>
+      <div class="component">batch_runner.go<br><small>Parallel batch runs, result aggregation</small></div>
+      <div class="component">evaluator.go<br><small>Scorecard, win-rate, synergy detection</small></div>
+    </div>
+    <div class="arrows">Runs real API server in-process. Tests bot vs bot, LLM vs rule-based.</div>
+  </div>
+</div>
+
+<div class="section">
+  <h2>Data Flow (Game Play)</h2>
+  <div class="diagram">
+Client (TUI/Bot)                 API Server                      Store                      Game Engine
+    │                                │                              │                           │
+    │ POST /action {player,type,     │                                │                           │
+    │      payload}                  │                                │                           │
+    │──────────────────────────────▶│                                │                           │
+    │                                │ ApplyAction(gameID, action)   │                           │
+    │                                │────────────────────────────▶│                           │
+    │                                │  (lock per game)              │                           │
+    │                                │  1. Replay event log → state  │                           │
+    │                                │  2. ValidateAction(state, a)  │                           │
+    │                                │  3. UserActionToEvent(action)  │                           │
+    │                                │  4. Append event to log       │                           │
+    │                                │  5. ProcessAll(state, [ev])   │◀── Event loop, card effects │
+    │                                │  6. Return state + animEvents │                           │
+    │                                │◀──────────────────────────────│                           │
+    │ {state, events, seq}           │                                │                           │
+    │◀──────────────────────────────│                                │                           │
+  </div>
+</div>
+
+<div class="section">
+  <h2>Data Flow (Shop / Merchant)</h2>
+  <div class="diagram">
+Client                  API Server                      MemoryStore
+  │                       │                              │
+  │ GET /decks/{id}/      │                              │
+  │   merchant            │─────────────────────────────▶│
+  │                       │  GetMerchantVisit(deckID)    │
+  │                       │  1. RNG from deck state      │
+  │                       │  2. Pick merchant type       │
+  │                       │  3. Generate services        │
+  │                       │  4. Store CurrentMerchant    │
+  │                       │◀─────────────────────────────│
+  │ {type, name,          │                              │
+  │  services[]}          │                              │
+  │◀─────────────────────│                              │
+  │                       │                              │
+  │ POST /merchant/       │                              │
+  │   service {idx}       │─────────────────────────────▶│
+  │                       │  ExecuteMerchantService()    │
+  │                       │  1. Check coins              │
+  │                       │  2. Run service logic        │
+  │                       │  3. Modify collection/coins  │
+  │                       │  4. Consume service slot     │
+  │                       │◀─────────────────────────────│
+  │ {visit, result}       │                              │
+  │◀─────────────────────│                              │
+  </div>
+</div>
+
+<div class="section">
+  <h2>Key Design Patterns</h2>
+  <table>
+    <tr><th>Pattern</th><th>Location</th><th>Description</th></tr>
+    <tr><td>Event Sourcing</td><td>api/server.go, store/*.go</td><td>Event log is source of truth; state derived by replay</td></tr>
+    <tr><td>Deterministic Replay</td><td>game/state.go, store/*.go</td><td>SeedFromString(gameID) → identical shuffle every replay</td></tr>
+    <tr><td>Atomic ApplyAction</td><td>store/memory.go, store/postgres.go</td><td>Per-game lock across read-validate-append</td></tr>
+    <tr><td>Chain Triggers</td><td>game/engine.go</td><td>ActionAddScore → EventScoreGained → other cards react (maxChainDepth=8)</td></tr>
+    <tr><td>Batch Hand Play</td><td>game/engine.go</td><td>EventPlayHand takes multiple hand_indices, plays L→R, each emits EventCardPlayed</td></tr>
+    <tr><td>Hand Reorder</td><td>game/state.go</td><td>Optional hand_order payload uses stable card IDs to reorder before play</td></tr>
+    <tr><td>Ghost System</td><td>game/ghost.go</td><td>Duration>0 cards register GhostEntry on discard/play; fire on matching events for TurnsLeft turns</td></tr>
+    <tr><td>Deck-Scoped Roguelite</td><td>store/*.go</td><td>Each deck: own coins, collection, ELO, merchant contacts</td></tr>
+    <tr><td>Weighted Merchant RNG</td><td>store/memory.go</td><td>6 archetypes, contacts modify weights/costs, deterministic per-visit seed</td></tr>
+  </table>
+</div>
+
+<div class="section">
+  <h2>Issues & Cleanup Opportunities</h2>
+
+  <div class="issue">
+    <h4>🔴 PostgresStore Merchant Stubs (Blocker for Production)</h4>
+    <p><code>GetMerchantVisit</code>, <code>ExecuteMerchantService</code>, <code>BuyContact</code> return <code>fmt.Errorf("merchant not implemented")</code>. Only <code>GetContacts</code> returns empty slice.</p>
+    <p><b>Fix:</b> Implement full merchant logic in PostgresStore using transactions (like <code>OpenPack</code> does). Need tables: <code>merchant_visits</code>, <code>deck_contacts</code>, or extend <code>decks</code> JSONB columns.</p>
+  </div>
+
+  <div class="issue">
+    <h4>🟡 Shop Actions in Game Engine</h4>
+    <p><code>UserActionApplyModifier</code> and <code>UserActionModifyDeck</code> exist in game engine but are <b>shop-time operations</b>, not combat. They don't belong in the combat event loop.</p>
+    <p><b>Fix:</b> Move to separate shop event types or handle entirely in API layer (already done for pack/open/sell). Engine should only know combat events.</td>
+  </div>
+
+  <div class="issue">
+    <h4>🟡 UserActionType ↔ GameEvent 1:1 Mapping</h4>
+    <p><code>UserActionPlayHand → EventPlayHand</code>, <code>UserActionEndTurn → EventTurnEnd</code>, etc. The conversion is mechanical.</p>
+    <p><b>Fix:</b> Consider collapsing <code>UserActionType</code> into <code>GameEvent</code> with a "user_initiated" flag. Reduces boilerplate in <code>action.go</code> and <code>server.go</code>.</td>
+  </div>
+
+  <div class="issue">
+    <h4>🟡 Merchant RNG Seed Uses time.Now()</h4>
+    <p><code>visitSeed := int64(len(s.events[deckID])) + int64(d.MatchesPlayed)*1000 + int64(time.Now().UnixNano()%10000)</code> — non-deterministic across restarts.</p>
+    <p><b>Fix:</b> Derive from deck ID + visit counter stored in DB. Makes merchant visits replayable for debugging.</td>
+  </div>
+
+  <div class="issue">
+    <h4>🟡 Duplicate RNG Implementations</h4>
+    <p><code>xorShift64</code> in memory.go, <code>packRNG</code> in memory.go, <code>simpleHash</code> in postgres.go. Same algorithm, three copies.</p>
+    <p><b>Fix:</b> Extract to <code>game/rng.go</code> or <code>store/rng.go</code> shared package.</td>
+  </div>
+
+  <div class="issue">
+    <h4>🟡 Hardcoded Card Pools in Service Execution</h4>
+    <p><code>executeBuyCard</code>, <code>executeBuyRare</code>, <code>executeBuyMystery</code> have hardcoded <code>[]string</code> pools. Not data-driven.</p>
+    <p><b>Fix:</b> Load pools from <code>card_data.json</code> or a separate <code>merchant_pools.json</code> using card tags (rarity, type).</td>
+  </div>
+
+  <div class="improvement">
+    <h4>✅ Already Clean</h4>
+    <ul>
+      <li>game/ package: zero external deps, pure functions, well-tested (17 tests including 3 ghost tests)</li>
+      <li>config.go: all magic numbers extracted to GameConfig</li>
+      <li>action.go: single source of truth for UserAction→Event conversion</li>
+      <li>ghost.go: modular, pure functions, tested in isolation</li>
+      <li>MemoryStore: full feature parity, deterministic</li>
+      <li>API handlers: thin, delegate to Store, consistent error handling</li>
+    </ul>
+  </div>
+
+  <div class="improvement">
+    <h4>✅ Separability</h4>
+    <ul>
+      <li>game/ can be compiled standalone (no store, no api)</li>
+      <li>Store interface allows swap MemoryStore ↔ PostgresStore</li>
+      <li>TestHarness uses real API server — integration tests exercise full stack</li>
+      <li>LLM providers pluggable via interface</li>
+    </ul>
+  </div>
+</div>
+
+<div class="section">
+  <h2>Recommended Next Steps (Priority Order)</h2>
+  <ol>
+    <li><b>Implement PostgresStore merchant methods</b> — unblocks production deployment</li>
+    <li><b>Remove ApplyModifier/ModifyDeck from game engine</b> — they're shop ops, not combat</li>
+    <li><b>Extract RNG to shared package</b> — deduplicate xorShift64/packRNG/simpleHash</li>
+    <li><b>Make merchant seed deterministic</b> — store visit counter on deck, derive seed from it</li>
+    <li><b>Data-drive merchant card pools</b> — use card_data.json tags instead of hardcoded arrays</li>
+    <li><b>Consider collapsing UserActionType → GameEvent</b> — reduce conversion boilerplate</li>
+  </ol>
+</div>
+</body>
+</html>

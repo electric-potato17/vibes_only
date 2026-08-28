@@ -19,20 +19,27 @@ const (
 // It is derived by replaying the EVENT LOG from the initial state.
 // It is never persisted — only the event log is.
 type GameState struct {
-	Phase         Phase        `json:"phase"`
-	Turn          int          `json:"turn"`
-	CurrentTurn   int          `json:"current_turn"` // which player (0 or 1) can act
-	Player        [2]SideState `json:"player"`
-	DeckRemaining int          `json:"deck_remaining"`
-	DeckTotal     int          `json:"deck_total"`
-	Deck          *Deck        `json:"-"`
-	Discard       []string     `json:"discard"` // card keys in discard pile
-	Winner        int          `json:"winner"`  // -1 = none, 0 or 1 = winner index
-	seed          int64        // shuffle seed, for deterministic replay
-	drawSeq       int          // monotonically increasing, for deterministic card IDs
+	Phase                   Phase        `json:"phase"`
+	Turn                    int          `json:"turn"`
+	CurrentTurn             int          `json:"current_turn"` // which player (0 or 1) can act
+	Player                  [2]SideState `json:"player"`
+	DeckRemaining           int          `json:"deck_remaining"`
+	DeckTotal               int          `json:"deck_total"`
+	Deck                    *Deck        `json:"-"`
+	Discard                 []string     `json:"discard"` // card keys in discard pile
+	Ghosts                  []GhostEntry `json:"ghosts"`  // active ghost card effects
+	Winner                  int          `json:"winner"`  // -1 = none, 0 or 1 = winner index
+	seed                    int64        // shuffle seed, for deterministic replay
+	rng                     *XorShift64  `json:"-"` // deterministic RNG for card effects, seeded from seed
+	drawSeq                 int          // monotonically increasing, for deterministic card IDs
+	config                  GameConfig   // game rules config
 	// processed is the highest event seq replayed. Lives here so replay
 	// cursor is co-located with the state it tracks. JSON-skip via tag.
 	processed int `json:"-"`
+	// CurrentHandPlay holds the cards being played this hand (for positional effects).
+	CurrentHandPlay []CardInstance `json:"-"`
+	// BoardCountAtHandPlayStart is the board count when this hand play started.
+	BoardCountAtHandPlayStart int `json:"-"`
 }
 
 // SideState holds one player's game state.
@@ -40,8 +47,6 @@ type SideState struct {
 	Hand      []CardInstance `json:"hand"`
 	Board     []CardInstance `json:"board"`
 	Score     int            `json:"score"`
-	PlaysUsed int            `json:"plays_used"`
-	MaxPlays  int            `json:"max_plays"`
 }
 
 // ─── GameState CRUD Methods (the ONLY way to mutate state) ───
@@ -51,21 +56,65 @@ func (gs *GameState) AddScore(player int, amount int) {
 	gs.Player[player].Score += amount
 }
 
-// UsePlay increments plays used for a player.
-func (gs *GameState) UsePlay(player int) {
-	gs.Player[player].PlaysUsed++
-}
-
-// ResetPlays resets play counters for a new turn.
-func (gs *GameState) ResetPlays() {
-	for i := range gs.Player {
-		gs.Player[i].PlaysUsed = 0
-	}
-}
-
 // FlipTurn switches CurrentTurn to the other player.
 func (gs *GameState) FlipTurn() {
 	gs.CurrentTurn = 1 - gs.CurrentTurn
+}
+
+// PlayHand plays multiple cards from hand sequentially (left to right).
+// handIndices are the indices in the current hand to play.
+// handOrder is optional: if provided, reorders hand before playing (uses card IDs).
+// Each played card is moved to discard after scoring.
+// Returns the cards that were played.
+func (gs *GameState) PlayHand(player int, handIndices []int, handOrder []string) []CardInstance {
+	// Reorder hand if handOrder provided
+	if len(handOrder) > 0 {
+		hand := gs.Player[player].Hand
+		newHand := make([]CardInstance, len(handOrder))
+		for i, idStr := range handOrder {
+			for _, c := range hand {
+				if c.ID == idStr {
+					newHand[i] = c
+					break
+				}
+			}
+		}
+		gs.Player[player].Hand = newHand
+	}
+
+	// Sort indices descending so we can remove from hand without shifting issues
+	// But we need to play left-to-right, so we'll collect cards first
+	var played []CardInstance
+	for _, idx := range handIndices {
+		if idx < 0 || idx >= len(gs.Player[player].Hand) {
+			continue
+		}
+		card := gs.Player[player].Hand[idx]
+		played = append(played, card)
+	}
+
+	// Remove from hand (from highest index to lowest to avoid shifting)
+	// First, mark which cards to remove
+	removeSet := make(map[int]bool)
+	for _, idx := range handIndices {
+		if idx >= 0 && idx < len(gs.Player[player].Hand) {
+			removeSet[idx] = true
+		}
+	}
+	newHand := make([]CardInstance, 0, len(gs.Player[player].Hand)-len(removeSet))
+	for i, c := range gs.Player[player].Hand {
+		if !removeSet[i] {
+			newHand = append(newHand, c)
+		}
+	}
+	gs.Player[player].Hand = newHand
+
+	// Add to discard
+	for _, c := range played {
+		gs.DiscardCard(c.Key)
+	}
+
+	return played
 }
 
 // MoveHandToBoard moves a card from hand to board.
@@ -111,7 +160,7 @@ func (gs *GameState) DrawCards(playerIdx, n int) int {
 
 // drawCard draws one card from the deck into a player's hand.
 func (gs *GameState) drawCard(playerIdx int) bool {
-	const maxHandSize = 10
+	const maxHandSize = 15
 	if len(gs.Player[playerIdx].Hand) >= maxHandSize {
 		return false
 	}
@@ -128,13 +177,16 @@ func (gs *GameState) drawCard(playerIdx int) bool {
 	// down the API on every draw for that player.
 	tmpl := GetTemplate(key)
 	dur := 0
+	col := ""
 	if tmpl != nil {
 		dur = tmpl.Duration
+		col = tmpl.Color
 	}
 	card := CardInstance{
 		ID:       gs.nextCardID(playerIdx),
 		Key:      key,
 		Duration: dur,
+		Color:    col,
 	}
 	gs.Player[playerIdx].Hand = append(gs.Player[playerIdx].Hand, card)
 	return true
@@ -183,23 +235,33 @@ func SeedFromString(s string) int64 {
 	return int64(h.Sum64() & 0x7FFFFFFFFFFFFFFF)
 }
 
-// NewGame creates the initial game state.
+// NewGame creates the initial game state with default config.
 // Uses a fixed seed for the deck shuffle so replay is deterministic.
 // In production, the seed is derived from the game ID.
 func NewGame() *GameState {
-	return NewGameWithSeed(42)
+	return NewGameWithConfig(DefaultConfig())
 }
 
-// NewGameWithSeed creates a game with a specific shuffle seed.
+// NewGameWithConfig creates a game with default deck and custom config.
+func NewGameWithConfig(cfg GameConfig) *GameState {
+	return NewGameWithDeckConfig(DefaultDeck, 42, cfg)
+}
+
+// NewGameWithSeed creates a game with a specific shuffle seed and default config.
 func NewGameWithSeed(seed int64) *GameState {
-	return NewGameWithDeck(DefaultDeck, seed)
+	return NewGameWithDeckConfig(DefaultDeck, seed, DefaultConfig())
 }
 
-// NewGameWithDeck creates a game with a custom deck.
+// NewGameWithDeck creates a game with a custom deck and default config.
 // The deck is a list of card keys (e.g., ["farmer", "knight", "farmer", ...]).
 // The seed determines the shuffle order. If seed == 0, a deterministic seed
 // is derived from the deck keys themselves (for replay from log).
 func NewGameWithDeck(deckKeys []string, seed int64) *GameState {
+	return NewGameWithDeckConfig(deckKeys, seed, DefaultConfig())
+}
+
+// NewGameWithDeckConfig creates a game with custom deck and config.
+func NewGameWithDeckConfig(deckKeys []string, seed int64, cfg GameConfig) *GameState {
 	if seed == 0 {
 		// Derive seed from deck keys for replay determinism
 		seed = SeedFromString(strings.Join(deckKeys, ","))
@@ -209,23 +271,28 @@ func NewGameWithDeck(deckKeys []string, seed int64) *GameState {
 		Turn:        1,
 		CurrentTurn: 0, // player 0 goes first
 		Deck:        NewDeck(deckKeys),
+		Discard:     make([]string, 0),
+		Ghosts:      make([]GhostEntry, 0),
 		Winner:      -1,
 		seed:        seed,
 		processed:   -1,
+		config:      cfg,
 	}
 	gs.Deck.Shuffle(seed)
 
+		// Initialize deterministic RNG for card effects
+		gs.rng = NewXorShift64(uint64(seed))
+
 	for i := range gs.Player {
 		gs.Player[i] = SideState{
-			Hand:     make([]CardInstance, 0),
-			Board:    make([]CardInstance, 0),
-			MaxPlays: 3,
+			Hand:  make([]CardInstance, 0),
+			Board: make([]CardInstance, 0),
 		}
 	}
 
 	// Draw starting hands
 	for i := range gs.Player {
-		for j := 0; j < startingHand; j++ {
+		for j := 0; j < gs.config.StartingHand; j++ {
 			gs.drawCard(i)
 		}
 	}
@@ -251,19 +318,25 @@ func (gs *GameState) Clone() *GameState {
 		seed:          gs.seed,
 		drawSeq:       gs.drawSeq,
 		processed:     gs.processed,
+		config:        gs.config,
+		rng:          NewXorShift64(uint64(gs.seed)),
 	}
 
 	for i := range gs.Player {
 		c.Player[i] = SideState{
-			Hand:      cloneCards(gs.Player[i].Hand),
-			Board:     cloneCards(gs.Player[i].Board),
-			Score:     gs.Player[i].Score,
-			PlaysUsed: gs.Player[i].PlaysUsed,
-			MaxPlays:  gs.Player[i].MaxPlays,
+			Hand:  cloneCards(gs.Player[i].Hand),
+			Board: cloneCards(gs.Player[i].Board),
+			Score: gs.Player[i].Score,
 		}
 	}
 
 	return c
+}
+
+func cloneGhosts(in []GhostEntry) []GhostEntry {
+	out := make([]GhostEntry, len(in))
+	copy(out, in)
+	return out
 }
 
 func cloneCards(in []CardInstance) []CardInstance {
@@ -290,11 +363,3 @@ func (gs *GameState) Summary() string {
 	)
 }
 
-// ─── Constants ───
-
-const (
-	maxBoardSize   = 10
-	scoreThreshold = 20
-	startingHand   = 6
-	drawPerTurn    = 2
-)
