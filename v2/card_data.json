@@ -169,5 +169,41 @@
     "duration": 3,
     "color": "purple",
     "description": "When a modifier is applied to any card, this gains +2 score. Tests modifier chain trigger."
+  },
+
+  "combo_3_red": {
+    "name": "Red Combo",
+    "score": 1,
+    "duration": 1,
+    "color": "red",
+    "description": "On board when you play 3+ red cards in one hand, gain +3 score."
+  },
+  "combo_3_blue": {
+    "name": "Blue Combo",
+    "score": 1,
+    "duration": 1,
+    "color": "blue",
+    "description": "On board when you play 3+ blue cards in one hand, draw 1 card."
+  },
+  "combo_3_green": {
+    "name": "Green Combo",
+    "score": 1,
+    "duration": 1,
+    "color": "green",
+    "description": "On board when you play 3+ green cards in one hand, gain +1 score per green card played."
+  },
+  "combo_3_purple": {
+    "name": "Purple Combo",
+    "score": 1,
+    "duration": 1,
+    "color": "purple",
+    "description": "On board when you play 3+ purple cards in one hand, gain +2 score."
+  },
+  "combo_3_yellow": {
+    "name": "Yellow Combo",
+    "score": 1,
+    "duration": 1,
+    "color": "yellow",
+    "description": "On board when you play 3+ yellow cards in one hand, gain +2 score."
   }
 }

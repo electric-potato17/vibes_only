@@ -463,8 +463,8 @@ func TestGhost_RegistersOnDiscard(t *testing.T) {
 	})
 
 	// Should have 3 ghosts registered (EventCardPlayed, EventTurnEnd, EventBeforeDiscard)
-	if len(state.Ghosts) != 3 {
-		t.Errorf("expected 3 ghosts, got %d", len(state.Ghosts))
+	if len(state.Ghosts) != 5 {
+		t.Errorf("expected 5 ghosts, got %d", len(state.Ghosts))
 	}
 	for _, g := range state.Ghosts {
 		if g.CardKey != "farmer" {
@@ -519,8 +519,8 @@ func TestGhost_FiresOnMatchingEvent(t *testing.T) {
 	}
 
 	// Ghost should have 1 turn left
-	if len(state.Ghosts) != 3 {
-		t.Errorf("expected 3 ghosts, got %d", len(state.Ghosts))
+	if len(state.Ghosts) != 5 {
+		t.Errorf("expected 5 ghosts, got %d", len(state.Ghosts))
 	}
 	for _, g := range state.Ghosts {
 		if g.EventType == EventCardPlayed && g.TurnsLeft != 1 {

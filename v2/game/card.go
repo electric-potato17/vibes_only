@@ -393,31 +393,74 @@ func init() {
 		}
 	})
 
-	// ─── Default Color Combos ───────────────────────────────────────────────
-	// These fire when a player plays 3+ cards of the same color in one hand.
+	// ─── Color Combo Cards ──────────────────────────────────────────
+	// Play these in your deck. When on board and you play 3+ same-color
+	// cards in one hand, they trigger. Fires once per hand (play_index==0
+	// guard) because currentHandPlay holds all cards from the start.
 
 	// combo_3_red: +3 score for playing 3+ red cards
-	RegisterCombo("combo_3_red", func(gs *GameState, player int, playedCards []CardInstance) *Action {
-		return &Action{
-			Type:    ActionAddScore,
-			Player:  player,
-			Payload: map[string]any{"amount": 3},
+	RegisterAction("combo_3_red", EventCardPlayed, func(ev Event, gs *GameState, self CardRef) *Action {
+		card := gs.getCard(self)
+		if card == nil || card.Key != "combo_3_red" {
+			return nil
 		}
+		if self.Player != ev.Player {
+			return nil
+		}
+		// Only fire on first card of the hand batch
+		if PayloadInt(ev.Payload, "play_index", -1) != 0 {
+			return nil
+		}
+		redCount := 0
+		for _, c := range gs.CurrentHandPlay {
+			if c.Color == "red" {
+				redCount++
+			}
+		}
+		if redCount < 3 {
+			return nil
+		}
+		return &Action{Type: ActionAddScore, Player: self.Player, Payload: map[string]any{"amount": 3}}
 	})
 
 	// combo_3_blue: draw 1 card for playing 3+ blue cards
-	RegisterCombo("combo_3_blue", func(gs *GameState, player int, playedCards []CardInstance) *Action {
-		return &Action{
-			Type:    ActionDrawCard,
-			Player:  player,
-			Payload: map[string]any{"amount": 1},
+	RegisterAction("combo_3_blue", EventCardPlayed, func(ev Event, gs *GameState, self CardRef) *Action {
+		card := gs.getCard(self)
+		if card == nil || card.Key != "combo_3_blue" {
+			return nil
 		}
+		if self.Player != ev.Player {
+			return nil
+		}
+		if PayloadInt(ev.Payload, "play_index", -1) != 0 {
+			return nil
+		}
+		blueCount := 0
+		for _, c := range gs.CurrentHandPlay {
+			if c.Color == "blue" {
+				blueCount++
+			}
+		}
+		if blueCount < 3 {
+			return nil
+		}
+		return &Action{Type: ActionDrawCard, Player: self.Player, Payload: map[string]any{"amount": 1}}
 	})
 
-	// combo_3_green: +1 score per green card played for playing 3+ green cards
-	RegisterCombo("combo_3_green", func(gs *GameState, player int, playedCards []CardInstance) *Action {
+	// combo_3_green: +1 score per green card played for playing 3+ green
+	RegisterAction("combo_3_green", EventCardPlayed, func(ev Event, gs *GameState, self CardRef) *Action {
+		card := gs.getCard(self)
+		if card == nil || card.Key != "combo_3_green" {
+			return nil
+		}
+		if self.Player != ev.Player {
+			return nil
+		}
+		if PayloadInt(ev.Payload, "play_index", -1) != 0 {
+			return nil
+		}
 		greenCount := 0
-		for _, c := range playedCards {
+		for _, c := range gs.CurrentHandPlay {
 			if c.Color == "green" {
 				greenCount++
 			}
@@ -425,28 +468,54 @@ func init() {
 		if greenCount < 3 {
 			return nil
 		}
-		return &Action{
-			Type:    ActionAddScore,
-			Player:  player,
-			Payload: map[string]any{"amount": greenCount},
-		}
+		return &Action{Type: ActionAddScore, Player: self.Player, Payload: map[string]any{"amount": greenCount}}
 	})
 
 	// combo_3_purple: +2 score for playing 3+ purple cards
-	RegisterCombo("combo_3_purple", func(gs *GameState, player int, playedCards []CardInstance) *Action {
-		return &Action{
-			Type:    ActionAddScore,
-			Player:  player,
-			Payload: map[string]any{"amount": 2},
+	RegisterAction("combo_3_purple", EventCardPlayed, func(ev Event, gs *GameState, self CardRef) *Action {
+		card := gs.getCard(self)
+		if card == nil || card.Key != "combo_3_purple" {
+			return nil
 		}
+		if self.Player != ev.Player {
+			return nil
+		}
+		if PayloadInt(ev.Payload, "play_index", -1) != 0 {
+			return nil
+		}
+		purpleCount := 0
+		for _, c := range gs.CurrentHandPlay {
+			if c.Color == "purple" {
+				purpleCount++
+			}
+		}
+		if purpleCount < 3 {
+			return nil
+		}
+		return &Action{Type: ActionAddScore, Player: self.Player, Payload: map[string]any{"amount": 2}}
 	})
 
-	// combo_3_yellow: +2 score for playing 3+ yellow cards (placeholder)
-	RegisterCombo("combo_3_yellow", func(gs *GameState, player int, playedCards []CardInstance) *Action {
-		return &Action{
-			Type:    ActionAddScore,
-			Player:  player,
-			Payload: map[string]any{"amount": 2},
+	// combo_3_yellow: +2 score for playing 3+ yellow cards
+	RegisterAction("combo_3_yellow", EventCardPlayed, func(ev Event, gs *GameState, self CardRef) *Action {
+		card := gs.getCard(self)
+		if card == nil || card.Key != "combo_3_yellow" {
+			return nil
 		}
+		if self.Player != ev.Player {
+			return nil
+		}
+		if PayloadInt(ev.Payload, "play_index", -1) != 0 {
+			return nil
+		}
+		yellowCount := 0
+		for _, c := range gs.CurrentHandPlay {
+			if c.Color == "yellow" {
+				yellowCount++
+			}
+		}
+		if yellowCount < 3 {
+			return nil
+		}
+		return &Action{Type: ActionAddScore, Player: self.Player, Payload: map[string]any{"amount": 2}}
 	})
 }
