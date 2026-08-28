@@ -54,10 +54,11 @@ type Card struct {
 }
 
 type Event struct {
-	Type   string `json:"type"`
-	CardID string `json:"card_id"`
-	Player int    `json:"player"`
-	Detail string `json:"detail"`
+	Type    string         `json:"type"`
+	CardID  string         `json:"card_id"`
+	Player  int            `json:"player"`
+	Detail  string         `json:"detail"`
+	Payload map[string]any `json:"payload,omitempty"` // card_played: key/color; turn_start: turn
 }
 
 // Action is one intent sent to the server. Callers set Type + Payload;
@@ -321,4 +322,38 @@ func (c *Client) GetCollection(deckID string) (map[string]int, error) {
 		return nil, err
 	}
 	return out.Cards, nil
+}
+
+// ShopItem represents a card available in the buy shop.
+type ShopItem struct {
+	Key         string `json:"key"`
+	Name        string `json:"name"`
+	Cost        int    `json:"cost"`
+	Stock       int    `json:"stock"`
+	MaxStock    int    `json:"max_stock"`
+	Description string `json:"description"`
+}
+
+// GetShop returns the buyable card shop inventory for a deck.
+func (c *Client) GetShop(deckID string) ([]ShopItem, error) {
+	var out struct {
+		Inventory []ShopItem `json:"inventory"`
+	}
+	if err := c.get("/api/decks/"+deckID+"/shop", &out); err != nil {
+		return nil, err
+	}
+	return out.Inventory, nil
+}
+
+// BuyShopCard purchases one unit of cardKey from the shop inventory.
+// Returns the deck's new coin balance.
+func (c *Client) BuyShopCard(deckID, cardKey string) (int, error) {
+	var out struct {
+		Coins int `json:"coins"`
+	}
+	body := map[string]string{"card_key": cardKey}
+	if err := c.post("/api/decks/"+deckID+"/shop/buy", body, &out); err != nil {
+		return 0, err
+	}
+	return out.Coins, nil
 }

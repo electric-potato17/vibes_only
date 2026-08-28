@@ -56,7 +56,7 @@
       <div class="flow-step"><span>HTTP</span> POST /api/games/{id}/action → Server.handlePostAction</div>
       <div class="flow-step"><span>Validate</span> payload → build game.Event (EventPlayHand \| EventTurnEnd \| EventBeforeDiscard)</div>
       <div class="flow-step"><span>Store.ApplyAction</span> per-game lock → replay events → ValidateEvent → append → ProcessAll</div>
-      <div class="flow-step"><span>Engine</span> game.ProcessAll → card triggers → ghosts → scoring → PhaseGameOver?</div>
+      <div class="flow-step"><span>Engine</span> game.ProcessAll → EventTurnStart → card triggers → EventPlayHand/EventOpponentCardPlayed → ghosts → scoring → PhaseGameOver?</div>
       <div class="flow-step"><span>Return</span> *GameState + animation events → JSON response</div>
     </div>
   </div>
@@ -119,7 +119,10 @@
       <li><strong>Chain Triggers:</strong> EventScoreGained → other cards react, maxChainDepth=8</li>
       <li><strong>Batch Hand Play:</strong> EventPlayHand takes hand_indices[], plays L→R, each emits EventCardPlayed</li>
       <li><strong>Hand Reordering:</strong> Optional hand_order payload uses stable CardInstance IDs</li>
-      <li><strong>Ghost System:</strong> Duration>0 cards register GhostEntry on discard/play, fire on matching events for TurnsLeft turns</li>
+      <li><strong>Ghost System:</strong> Duration>0 cards register GhostEntry on discard/play, fire on matching events for TurnsLeft turns (same getCardAction→applyAction path as normal cards)</li>
+      <li><strong>New Event Hooks:</strong> EventTurnStart (per-player, top of turn), EventOpponentCardPlayed (opponent's plays only)</li>
+      <li><strong>Punishment over Prevention:</strong> Ghosts score on opponent actions instead of blocking</li>
+      <li><strong>Multi-Turn Rituals:</strong> Ghosts track state across turns, pay off at threshold</li>
       <li><strong>Deck-Scoped Roguelite:</strong> Each deck = own currency, collection, ELO, merchant contacts</li>
       <li><strong>Street Merchant:</strong> 6 archetypes, weighted RNG, 7 services, contacts modify weights/costs</li>
     </ul>

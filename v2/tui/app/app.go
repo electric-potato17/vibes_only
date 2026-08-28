@@ -1,12 +1,14 @@
 package app
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/phil/cardgame/v2/tui/api"
+	"github.com/phil/cardgame/v2/tui/carddb"
 	"github.com/phil/cardgame/v2/tui/panel"
 	"github.com/phil/cardgame/v2/tui/ui"
 )
@@ -38,14 +40,16 @@ type App struct {
 	keys     *Keyboard
 	hand     *panel.Hand
 	info     *panel.Info
+	log      *panel.Log
 	menu     *panel.Menu
 	shop     *panel.Shop
+	buyShop  *panel.BuyShop
 	spectate bool
-	mode     string // "menu" | "game" | "shop"
+	mode     string // "menu" | "game" | "shop" | "buyshop"
 	width    int
 	started  bool
-	startErr error
 	toast    string
+	replayAt time.Time // non-zero while an r-replay holds the anim cursor
 }
 
 // NewApp constructs the full wiring per CONTRACT Part 3.
@@ -53,13 +57,23 @@ func NewApp(client *api.Client, me int) *App {
 	hand := panel.NewHand(me)
 	board := panel.NewBoard()
 	log := panel.NewLog(func() []api.Event { return nil })
-	info := panel.NewInfo(func(g *api.GameState) *api.Card { return hand.FocusedCard(g) })
+	// INFO lens: a card selected in the history browser wins; otherwise the
+	// focused hand card, exactly as before the browser existed.
+	info := panel.NewInfo(func(g *api.GameState) *api.Card {
+		if _, ev, ok := log.SelectedEvent(); ok {
+			if c := cardFromEvent(g, ev); c != nil {
+				return c
+			}
+		}
+		return hand.FocusedCard(g)
+	})
 	menu := panel.NewMenu()
 	shop := panel.NewShop()
+	buyShop := panel.NewBuyShop()
 
 	meta := []panel.LeafMeta{
 		{Title: "🏰 BOARDS", Help: "←→ card  ↑↓ switch  enter zoom  q quit"},
-		{Title: "📜 LOG", Help: "↑↓ scroll  enter zoom  q quit"},
+		{Title: "📜 HISTORY", Help: "↑↓ turn  ←→ open/close  enter zoom/open  r replay"},
 		{Title: "💡 INFO", Help: "↑↓ scroll  enter zoom  q quit"},
 		{Title: "🃏 HAND", Help: "←→/1-9 nav  space toggle  enter play  e end  x swap  q quit"},
 	}
@@ -69,12 +83,14 @@ func NewApp(client *api.Client, me int) *App {
 		GameID:  "",
 		me:      me,
 		bot:      1 - me,
-		mover:    RandomBot(),
+		mover:    HumanMover(3), // human plays, bot acts every 3 polls
 		layout:   &Layout{},
 		hand:     hand,
 		info:     info,
+		log:      log,
 		menu:     menu,
 		shop:     shop,
+		buyShop:  buyShop,
 		spectate: false,
 		mode:     "menu",
 	}
@@ -114,16 +130,7 @@ func (app *App) Init() tea.Cmd {
 		)
 	}
 	if app.mode == "shop" {
-		return tea.Batch(
-			func() tea.Msg {
-				visit, err := app.client.GetMerchant(app.DeckID)
-				contacts, _ := app.client.GetContacts(app.DeckID)
-				coins, _ := app.client.GetCoins(app.DeckID)
-				collection, _ := app.client.GetCollection(app.DeckID)
-				return shopLoadedMsg{visit: visit, contacts: contacts, coins: coins, collection: collection, err: err}
-			},
-			nextTick(),
-		)
+		return tea.Batch(app.loadShop(), nextTick())
 	}
 	return tea.Batch(
 		func() tea.Msg {
@@ -167,7 +174,15 @@ func (app *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		app.width = msg.Width
 
 	case TickMsg:
-		return app, tea.Batch(nextTick(), app.poll())
+		cmds := []tea.Cmd{nextTick()}
+		if !app.replayAt.IsZero() && time.Since(app.replayAt) > 1500*time.Millisecond {
+			app.replayAt = time.Time{} // replay hold over → resume live tail
+			app.cursor = len(app.events)
+		}
+		if app.GameID != "" {
+			cmds = append(cmds, app.poll())
+		}
+		return app, tea.Batch(cmds...)
 
 	case serverDone:
 		app.sent = [2]bool{} // doors reopen FIRST
@@ -179,16 +194,10 @@ func (app *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Check for game over - transition to shop (but not in spectator mode)
 			if app.world != nil && app.world.Phase == "game_over" && app.DeckID != "" && app.mode == "game" && !app.spectate {
 				app.mode = "shop"
-				return app, func() tea.Msg {
-					visit, err := app.client.GetMerchant(app.DeckID)
-					contacts, _ := app.client.GetContacts(app.DeckID)
-					coins, _ := app.client.GetCoins(app.DeckID)
-					collection, _ := app.client.GetCollection(app.DeckID)
-					return shopLoadedMsg{visit: visit, contacts: contacts, coins: coins, collection: collection, err: err}
-				}
+				return app, app.loadShop()
 			}
 			if p, a := app.mover(app.world); a != nil {
-				app.send(p, a)
+				return app, app.send(p, a)
 			}
 		}
 
@@ -214,13 +223,43 @@ func (app *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 
+	case buyShopLoadedMsg:
+		errStr := ""
+		if msg.err != nil {
+			errStr = msg.err.Error()
+			msg.items, msg.coins, msg.collection = nil, 0, nil
+		}
+		app.buyShop.SetInventory(app.DeckID, msg.items, msg.coins, msg.collection, errStr)
+		app.mode = "buyshop"
+
+	case buyShopResultMsg:
+		if msg.err != nil {
+			// Failed buys mutate nothing server-side; stock/coins still valid.
+			app.buyShop.SetToast(msg.err.Error())
+			return app, nil
+		}
+		app.buyShop.ApplyPurchase(msg.cardKey, msg.coins)
+		app.buyShop.SetToast(fmt.Sprintf("Bought %s −%d💰", carddb.Name(msg.cardKey), msg.cost))
+
 	case tea.KeyMsg:
 		k := msg.String()
 		switch {
-		case k == "q" || k == "ctrl+c":
+		case k == "ctrl+c":
+			return app, tea.Quit
+		case k == "q" && app.mode != "shop" && app.mode != "buyshop":
+			// In shop scenes the panel owns q (exit to menu / back to merchant).
 			return app, tea.Quit
 		case k == "," || k == ".":
 			app.scrub(k)
+		case k == "r" && app.mode == "game" && app.keys.Focused() == app.log:
+			// Replay: re-fire the selected history event's animation by
+			// seeking the strip cursor just past it (AnimStrip is pure in
+			// (events, cursor)). Held ~1.5s so the fade is visible, then the
+			// tick resumes following the live tail.
+			if idx, _, ok := app.log.SelectedEvent(); ok {
+				app.cursor = idx + 1
+				app.replayAt = time.Now()
+			}
 		case app.keys.Jump(k, app.world):
 			// jump handled
 		default:
@@ -230,6 +269,8 @@ func (app *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				a = app.menu.HandleKey(app.world, k)
 			case "shop":
 				a = app.shop.HandleKey(app.world, k)
+			case "buyshop":
+				a = app.buyShop.HandleKey(app.world, k)
 			default:
 				a = app.keys.HandleKey(app.world, k)
 			}
@@ -240,8 +281,10 @@ func (app *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return app, app.startGameWithPreset(presetID)
 				case panel.ShopActionType:
 					return app, app.handleShopAction(a)
+				case panel.BuyShopActionType:
+					return app, app.handleBuyShopAction(a)
 				default:
-					app.send(app.me, a)
+					return app, app.send(app.me, a)
 				}
 			}
 		}
@@ -249,15 +292,17 @@ func (app *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return app, nil
 }
 
-// send dispatches an action through the per-player door. Caller MUST NOT set
-// Player — the send-door stamps identity.
-func (app *App) send(who int, a *api.Action) {
+// send dispatches an action through the per-player door and returns the
+// command that performs it — the caller MUST return it to bubbletea, or the
+// action silently never happens (the door closes with no request fired).
+// Caller MUST NOT set Player — the send-door stamps identity.
+func (app *App) send(who int, a *api.Action) tea.Cmd {
 	if app.sent[who] {
-		return
+		return nil
 	}
 	app.sent[who] = true
 	a.Player = who
-	app.dispatch(func() tea.Msg {
+	return app.dispatch(func() tea.Msg {
 		_, err := app.client.Do(app.GameID, *a)
 		return serverDone{err: err}
 	})
@@ -319,6 +364,28 @@ func (app *App) startGameWithPreset(presetID string) tea.Cmd {
 	}
 }
 
+// StartInShop boots straight into the merchant scene for an existing deck
+// (used by the -shop flag; normally the game-over transition lands here).
+func (app *App) StartInShop(deckID string) {
+	app.DeckID = deckID
+	app.mode = "shop"
+}
+
+// SetBotPace slows the auto-player to one action every n polls (100ms each);
+// QA harnesses use it to keep mid-game scenes on screen long enough to frame.
+func (app *App) SetBotPace(n int) { app.mover = RandomBot(n) }
+
+// loadShop fetches everything the merchant scene renders.
+func (app *App) loadShop() tea.Cmd {
+	return func() tea.Msg {
+		visit, err := app.client.GetMerchant(app.DeckID)
+		contacts, _ := app.client.GetContacts(app.DeckID)
+		coins, _ := app.client.GetCoins(app.DeckID)
+		collection, _ := app.client.GetCollection(app.DeckID)
+		return shopLoadedMsg{visit: visit, contacts: contacts, coins: coins, collection: collection, err: err}
+	}
+}
+
 // handleShopAction processes shop actions (buy service, buy contact, exit shop).
 func (app *App) handleShopAction(a *api.Action) tea.Cmd {
 	actionType := a.Payload["action_type"].(string)
@@ -347,6 +414,8 @@ func (app *App) handleShopAction(a *api.Action) tea.Cmd {
 			collection, _ := app.client.GetCollection(app.DeckID)
 			return shopActionResultMsg{visit: visit, contacts: contacts, coins: coins, collection: collection, err: nil}
 		}
+	case "open_street_shop":
+		return app.loadBuyShop()
 	case "exit_shop":
 		// Start a new game with the same deck (or return to menu)
 		app.mode = "menu"
@@ -367,43 +436,96 @@ type shopActionResultMsg struct {
 	err        error
 }
 
+type buyShopLoadedMsg struct {
+	items      []api.ShopItem
+	coins      int
+	collection map[string]int
+	err        error
+}
+
+type buyShopResultMsg struct {
+	cardKey string
+	cost    int
+	coins   int
+	err     error
+}
+
+// loadBuyShop fetches the street shop inventory and switches to it.
+func (app *App) loadBuyShop() tea.Cmd {
+	return func() tea.Msg {
+		items, err := app.client.GetShop(app.DeckID)
+		if err != nil {
+			return buyShopLoadedMsg{err: err}
+		}
+		coins, _ := app.client.GetCoins(app.DeckID)
+		collection, _ := app.client.GetCollection(app.DeckID)
+		return buyShopLoadedMsg{items: items, coins: coins, collection: collection, err: nil}
+	}
+}
+
+// handleBuyShopAction processes buy shop actions (buy card, exit back to merchant).
+func (app *App) handleBuyShopAction(a *api.Action) tea.Cmd {
+	actionType := a.Payload["action_type"].(string)
+	switch actionType {
+	case "buy_card":
+		cardKey := a.Payload["card_key"].(string)
+		cost, _ := a.Payload["cost"].(int)
+		return func() tea.Msg {
+			coins, err := app.client.BuyShopCard(app.DeckID, cardKey)
+			return buyShopResultMsg{cardKey: cardKey, cost: cost, coins: coins, err: err}
+		}
+	case "exit_buy_shop":
+		app.mode = "shop"
+	}
+	return nil
+}
+
+// sceneHeight returns the layout height with a pre-resize fallback so the
+// fullscreen scenes (menu/shop/buyshop) render before the first WindowSizeMsg.
+func (app *App) sceneHeight() int {
+	if app.layout.H > 0 {
+		return app.layout.H
+	}
+	return 24
+}
+
 // View assembles the frame: Header + Place(...) + help + toast.
 func (app *App) View() string {
 	if app.mode == "menu" {
-		h := app.layout.H
-		if h <= 0 {
-			h = 24 // reasonable default for menu before first resize
-		}
-		return app.menu.View(app.world, app.width, h)
+		return app.menu.View(app.world, app.width, app.sceneHeight())
 	}
 	if app.mode == "shop" {
-		h := app.layout.H
-		if h <= 0 {
-			h = 24
-		}
-		return app.shop.View(app.world, app.width, h)
+		return app.shop.View(app.world, app.width, app.sceneHeight())
+	}
+	if app.mode == "buyshop" {
+		return app.buyShop.View(app.world, app.width, app.sceneHeight())
 	}
 	if !app.started {
-		if app.startErr != nil {
-			return "error: " + app.startErr.Error() + "\n\nis the server running? (cd v2 && go run .)"
-		}
 		return "connecting…"
 	}
 	g := app.world
 	header := Header(g, app.events)
+	floaters := animStrip(app.events, app.cursor, 0, 0)
 
-	// Render panels into slot bodies with appropriate dimensions.
-	// Layout.Place will size them correctly based on terminal width.
-	contents := map[Region]string{
-		YouBoard:    app.keys.Leaf(0).View(g, 0, 0),
-		EnemyBoard:  app.keys.Leaf(0).View(g, 0, 0), // board renders both sides
-		Log:         app.keys.Leaf(1).View(g, 0, 0),
-		Floaters:    animStrip(app.events, app.cursor, 0, 0),
-		Info:        app.keys.Leaf(2).View(g, 0, 0),
-		Hand:        app.keys.Leaf(3).View(g, 0, 0),
+	// Panels render at the size each layout site actually gives them — the
+	// layout owns geometry, the BodyFn just routes region → leaf.
+	body := func(r Region, w, h int) string {
+		switch r {
+		case YouBoard, EnemyBoard:
+			return app.keys.Leaf(0).View(g, w, h) // board draws both sides
+		case Log:
+			return app.keys.Leaf(1).View(g, w, h)
+		case Info:
+			return app.keys.Leaf(2).View(g, w, h)
+		case Hand:
+			return app.keys.Leaf(3).View(g, w, h)
+		case Floaters:
+			return floaters
+		}
+		return ""
 	}
 
-	mid := app.layout.Place(contents, app.keys)
+	mid := app.layout.Place(body, floaters, app.keys)
 
 	help := joinHelp(app.keys.FocusedHelp(), "q quit  , . replay")
 	var parts []string
@@ -438,10 +560,12 @@ func suppressed(err error) bool {
 		strings.Contains(s, "invalid action")
 }
 
-// RandomBot returns a Mover that plays ONE random hand card for the player
-// whose turn it is; ends turn on empty hand. Paces itself: acts at most every
-// 3rd poll (count polls internally via a closure counter) so humans can watch.
-func RandomBot() Mover {
+// HumanMover only acts for the bot (player 1). Human (player 0) plays manually.
+// Bot acts every `every` polls (100ms each).
+func HumanMover(every int) Mover {
+	if every <= 0 {
+		every = 1
+	}
 	polls := 0
 	return func(g *api.GameState) (int, *api.Action) {
 		polls++
@@ -452,8 +576,47 @@ func RandomBot() Mover {
 		if p < 0 || p >= len(g.Player) {
 			return -1, nil
 		}
-		// Pace: act only every 3rd poll
-		if polls%3 != 0 {
+		// Human's turn: do nothing, let them play
+		if p == 0 {
+			return -1, nil
+		}
+		// Bot's turn: pace it
+		if polls%every != 0 {
+			return -1, nil
+		}
+		hand := g.Player[p].Hand
+		if len(hand) == 0 {
+			return p, &api.Action{Type: "end_turn", Payload: map[string]any{}}
+		}
+		return p, &api.Action{
+			Type: "play_hand",
+			Payload: map[string]any{
+				"hand_indices": []int{0},
+				"hand_order":   cardIDs(hand),
+			},
+		}
+	}
+}
+
+// RandomBot returns a Mover that plays ONE hand card for the player whose
+// turn it is; ends turn on empty hand. Paces itself: acts every `every`-th
+// poll (100ms each), so QA harnesses can slow the whole game down.
+func RandomBot(every int) Mover {
+	if every <= 0 {
+		every = 1
+	}
+	polls := 0
+	return func(g *api.GameState) (int, *api.Action) {
+		polls++
+		if g == nil || g.Phase == "game_over" {
+			return -1, nil
+		}
+		p := g.CurrentTurn
+		if p < 0 || p >= len(g.Player) {
+			return -1, nil
+		}
+		// Pace: act only every Nth poll
+		if polls%every != 0 {
 			return -1, nil
 		}
 		hand := g.Player[p].Hand
@@ -501,6 +664,38 @@ func cardIDs(cards []api.Card) []string {
 		ids[i] = c.ID
 	}
 	return ids
+}
+
+// cardFromEvent reconstructs the inspectable card behind a history event.
+// The live state wins when the CardID is still findable (truthful duration +
+// temp score); otherwise the card key comes from the play payload or a
+// display-name reverse lookup. Returns nil for non-card events (scores,
+// turn markers).
+func cardFromEvent(g *api.GameState, ev api.Event) *api.Card {
+	key, _ := ev.Payload["key"].(string)
+	if key == "" {
+		key = carddb.KeyByName(ev.Detail)
+	}
+	if key == "" && ev.CardID == "" {
+		return nil
+	}
+	if g != nil && ev.CardID != "" {
+		for _, side := range g.Player {
+			for i := range side.Board {
+				if side.Board[i].ID == ev.CardID {
+					c := side.Board[i]
+					return &c
+				}
+			}
+			for i := range side.Hand {
+				if side.Hand[i].ID == ev.CardID {
+					c := side.Hand[i]
+					return &c
+				}
+			}
+		}
+	}
+	return &api.Card{ID: ev.CardID, Key: key}
 }
 
 // joinHelp joins focused help with global bindings.

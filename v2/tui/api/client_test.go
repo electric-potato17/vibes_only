@@ -75,8 +75,9 @@ func TestStateDecodesFixture(t *testing.T) {
 	if resp.State.Player[1].Board[0].TmpScore != 1 {
 		t.Errorf("tmp_score not decoded: %+v", resp.State.Player[1].Board[0])
 	}
-	if resp.Events[0] != (Event{Type: "card_played", CardID: "c1", Player: 0, Detail: "farmer"}) {
-		t.Errorf("event decode mismatch: %+v", resp.Events[0])
+	if ev := resp.Events[0]; ev.Type != "card_played" || ev.CardID != "c1" ||
+		ev.Player != 0 || ev.Detail != "farmer" {
+		t.Errorf("event decode mismatch: %+v", ev)
 	}
 }
 

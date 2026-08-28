@@ -20,3 +20,20 @@ func PayloadInt(payload interface{}, key string, def int) int {
 	}
 	return def
 }
+
+// PayloadString safely extracts a string from an event payload.
+func PayloadString(payload interface{}, key string) string {
+	m, ok := payload.(map[string]any)
+	if !ok {
+		return ""
+	}
+	v, ok := m[key]
+	if !ok {
+		return ""
+	}
+	s, ok := v.(string)
+	if !ok {
+		return ""
+	}
+	return s
+}

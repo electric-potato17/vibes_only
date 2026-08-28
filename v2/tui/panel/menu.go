@@ -7,6 +7,7 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/phil/cardgame/v2/tui/api"
+	"github.com/phil/cardgame/v2/tui/carddb"
 	"github.com/phil/cardgame/v2/tui/ui"
 )
 
@@ -14,10 +15,11 @@ import (
 // It never goes to the server — the App intercepts it.
 const MenuActionType = "menu_select_preset"
 
-// Menu is the startup preset selection panel.
+// Menu is the startup preset selection panel with bubble-style rows.
 type Menu struct {
 	presets []api.PresetDeck
-	cursor  int
+	sel     int       // cursor index
+	open    int       // which preset is expanded (-1 = none)
 	loaded  bool
 	err     string
 }
@@ -25,7 +27,7 @@ type Menu struct {
 // NewMenu creates a menu panel. Presets are fetched async via a callback
 // the App provides after construction (wiring, not messaging).
 func NewMenu() *Menu {
-	return &Menu{}
+	return &Menu{sel: 0, open: -1}
 }
 
 // SetPresets injects the preset list after async fetch completes.
@@ -33,12 +35,13 @@ func (m *Menu) SetPresets(presets []api.PresetDeck, err string) {
 	m.presets = presets
 	m.loaded = true
 	m.err = err
-	if m.cursor >= len(presets) {
-		m.cursor = len(presets) - 1
+	if m.sel >= len(presets) {
+		m.sel = len(presets) - 1
 	}
-	if m.cursor < 0 {
-		m.cursor = 0
+	if m.sel < 0 {
+		m.sel = 0
 	}
+	m.open = -1
 }
 
 // HandleKey navigates the list and emits a menu_select_preset action on Enter.
@@ -48,29 +51,56 @@ func (m *Menu) HandleKey(g *api.GameState, k string) *api.Action {
 	}
 	switch k {
 	case "up", "k":
-		m.cursor--
+		m.sel--
 	case "down", "j":
-		m.cursor++
+		m.sel++
 	case "enter", " ":
-		if m.cursor >= 0 && m.cursor < len(m.presets) {
+		// If on an expanded preset's card row, collapse it
+		if m.open >= 0 && m.sel == m.open+1 {
+			m.open = -1
+			return nil
+		}
+		// If on a header, toggle expand or select
+		if m.sel >= 0 && m.sel < len(m.presets) {
+			if m.open == m.sel {
+				m.open = -1 // collapse
+			} else {
+				m.open = m.sel // expand
+			}
+		}
+	case "right":
+		if m.sel >= 0 && m.sel < len(m.presets) && m.open != m.sel {
+			m.open = m.sel
+		}
+	case "left":
+		if m.open >= 0 {
+			m.open = -1
+		}
+	}
+	if m.sel < 0 {
+		m.sel = 0
+	}
+	if m.sel >= len(m.presets) {
+		m.sel = len(m.presets) - 1
+	}
+	if m.open >= len(m.presets) {
+		m.open = -1
+	}
+	// Enter on a collapsed header = select preset
+	if k == "enter" || k == " " {
+		if m.open == -1 && m.sel >= 0 && m.sel < len(m.presets) {
 			return &api.Action{
 				Type: MenuActionType,
 				Payload: map[string]any{
-					"preset_id": m.presets[m.cursor].ID,
+					"preset_id": m.presets[m.sel].ID,
 				},
 			}
 		}
 	}
-	if m.cursor < 0 {
-		m.cursor = 0
-	}
-	if m.cursor >= len(m.presets) {
-		m.cursor = len(m.presets) - 1
-	}
 	return nil
 }
 
-// View renders the preset list.
+// View renders the preset bubbles.
 func (m *Menu) View(g *api.GameState, w, h int) string {
 	if !m.loaded {
 		return center("loading presets…", w)
@@ -84,20 +114,70 @@ func (m *Menu) View(g *api.GameState, w, h int) string {
 
 	var lines []string
 	for i, p := range m.presets {
-		prefix := "  "
+		cardCount := 0
+		for _, v := range p.Cards {
+			cardCount += v
+		}
+
+		// Header row
+		isSel := i == m.sel
+		isOpen := m.open == i
+		prefix := "▸ "
 		style := ui.Dim
-		if i == m.cursor {
+		if isSel {
 			prefix = "▶ "
 			style = ui.FocusHead
 		}
-		name := style.Render(prefix + p.Name)
-		desc := ui.Dim.Render("  " + p.Description)
-		cards := ui.Dim.Render("  cards: " + formatCardMap(p.Cards))
-		lines = append(lines, name, desc, cards, "")
+		if isOpen {
+			prefix = "▾ "
+		}
+		header := style.Render(prefix + p.Name + " · " + itoa(cardCount) + " cards")
+		lines = append(lines, header)
+
+		// Content row (shown when open)
+		if isOpen {
+			content := m.renderPresetCards(p)
+			contentStyle := ui.Dim
+			if isSel && m.sel == i+1 { // cursor on content row
+				contentStyle = ui.FocusHead
+			}
+			lines = append(lines, contentStyle.Render("    "+content))
+		}
 	}
-	body := strings.Join(lines, "\n")
-	wrapped := ui.Wrap(body, w)
-	return strings.Join(wrapped, "\n")
+
+	// Clamp selection to visible rows
+	visibleRows := len(lines)
+	if m.sel >= visibleRows {
+		m.sel = visibleRows - 1
+	}
+	if m.sel < 0 {
+		m.sel = 0
+	}
+
+	// Scroll to keep cursor in view
+	if h > 0 && visibleRows > h {
+		off := max(0, min(m.sel-h+1, visibleRows-h))
+		lines = lines[off : off+h]
+	}
+
+	// Truncate wide lines
+	for i := range lines {
+		lines[i] = lipgloss.NewStyle().Width(w).Render(lines[i])
+	}
+
+	return strings.Join(lines, "\n")
+}
+
+// renderPresetCards renders the compact inline card list for a preset.
+func (m *Menu) renderPresetCards(p api.PresetDeck) string {
+	var parts []string
+	for _, k := range sortedKeys(p.Cards) {
+		count := p.Cards[k]
+		icon := carddb.Icon(k)
+		name := carddb.Name(k)
+		parts = append(parts, icon+" "+name+"×"+itoa(count))
+	}
+	return join(parts, "  ")
 }
 
 func formatCardMap(m map[string]int) string {

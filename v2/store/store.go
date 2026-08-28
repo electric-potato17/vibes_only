@@ -99,6 +99,14 @@ type Store interface {
 	// Returns the list of card keys obtained.
 	OpenPack(ctx context.Context, deckID, packType string) ([]string, error)
 
+	// GetShop returns the buyable card shop inventory for a deck.
+	GetShop(ctx context.Context, deckID string) ([]ShopItem, error)
+
+	// BuyShopCard purchases one unit of cardKey from the shop inventory.
+	// Validates stock (derived from the collection) and coin balance,
+	// deducts coins, adds the card to the collection. Returns new coins.
+	BuyShopCard(ctx context.Context, deckID, cardKey string) (int, error)
+
 	// SellCard sells one copy of a card from the deck's collection.
 	// Returns the coins earned.
 	SellCard(ctx context.Context, deckID, cardKey string) (int, error)
@@ -161,6 +169,16 @@ type PackInfo struct {
 	CardCount   int      `json:"card_count"`   // number of cards in pack
 	Pool        []string `json:"pool"`         // possible card keys
 	Description string   `json:"description"`  // flavor text
+}
+
+// ShopItem describes a card available in the buyable card shop.
+type ShopItem struct {
+	Key         string `json:"key"`
+	Name        string `json:"name"`
+	Cost        int    `json:"cost"`
+	Stock       int    `json:"stock"`
+	MaxStock    int    `json:"max_stock"`
+	Description string `json:"description"`
 }
 
 // ErrWrongPassword is returned when password verification fails.

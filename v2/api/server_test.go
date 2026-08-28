@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/phil/cardgame/v2/game"
@@ -192,7 +193,11 @@ func TestGameOver(t *testing.T) {
 	currentPlayer := 0
 	for turn := 0; turn < 30; turn++ {
 		state := getState(t, srv, gid)
-		t.Logf("Turn %d: phase=%s score=%d deck=%d currentTurn=%d", state.Turn, state.Phase, state.Player[currentPlayer].Score, state.DeckRemaining, state.CurrentTurn)
+		deckRem := 0
+		if state.Deck != nil {
+			deckRem = state.Deck.Remaining()
+		}
+		t.Logf("Turn %d: phase=%s score=%d deck=%d currentTurn=%d", state.Turn, state.Phase, state.Player[currentPlayer].Score, deckRem, state.CurrentTurn)
 		if state.Phase == "game_over" {
 			t.Logf("Game over at turn %d!", turn)
 			break
@@ -215,8 +220,12 @@ func TestGameOver(t *testing.T) {
 	}
 
 	state := getState(t, srv, gid)
+	deckRem := 0
+	if state.Deck != nil {
+		deckRem = state.Deck.Remaining()
+	}
 	t.Logf("after turns: phase=%s score=%d winner=%d deck=%d", state.Phase,
-		state.Player[0].Score, state.Winner, state.DeckRemaining)
+		state.Player[0].Score, state.Winner, deckRem)
 
 	if state.Player[0].Score < 6 && state.Player[1].Score < 6 {
 		t.Errorf("expected at least 6 score for some player, got p0=%d p1=%d", state.Player[0].Score, state.Player[1].Score)
@@ -643,5 +652,102 @@ func TestQuickstartPresetInvalid(t *testing.T) {
 	srv.ServeHTTP(w, req)
 	if w.Code != 400 {
 		t.Errorf("expected 400 for unknown preset, got %d", w.Code)
+	}
+}
+func TestDeckShopInventory(t *testing.T) {
+	st := store.NewMemoryStore()
+	srv := NewServer(st)
+
+	p1 := createPlayer(t, srv, "dora", "pass")
+	d1 := createDeck(t, srv, p1, "Deck 1")
+
+	// Collection drives stock: owned cards shrink available units.
+	err := st.SaveDeckCollection(context.Background(), d1, map[string]int{"farmer": 6, "knight": 3})
+	if err != nil {
+		t.Fatalf("save collection: %v", err)
+	}
+
+	req := httptest.NewRequest("GET", "/api/decks/"+d1+"/shop", nil)
+	w := httptest.NewRecorder()
+	srv.ServeHTTP(w, req)
+	if w.Code != 200 {
+		t.Fatalf("get shop: %s", w.Body.String())
+	}
+
+	var resp struct {
+		Inventory []store.ShopItem `json:"inventory"`
+	}
+	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(resp.Inventory) == 0 {
+		t.Fatal("expected non-empty inventory")
+	}
+	for _, item := range resp.Inventory {
+		if item.Key == "" || item.Cost <= 0 {
+			t.Errorf("item %+v missing key or cost", item)
+		}
+		if item.Stock < 0 || item.Stock > item.MaxStock {
+			t.Errorf("item %s stock %d outside [0, %d]", item.Key, item.Stock, item.MaxStock)
+		}
+	}
+
+	// Unknown deck errors, matching the other GET /api/decks endpoints
+	req = httptest.NewRequest("GET", "/api/decks/nope/shop", nil)
+	w = httptest.NewRecorder()
+	srv.ServeHTTP(w, req)
+	if w.Code != 500 {
+		t.Errorf("unknown deck: got %d, want 500", w.Code)
+	}
+}
+
+func TestDeckShopBuy(t *testing.T) {
+	st := store.NewMemoryStore()
+	srv := NewServer(st)
+
+	p1 := createPlayer(t, srv, "evan", "pass")
+	d1 := createDeck(t, srv, p1, "Deck 1")
+
+	if err := srv.Store.AwardDeckCoins(context.Background(), d1, 100); err != nil {
+		t.Fatalf("award: %v", err)
+	}
+
+	buyShopCard := func(cardKey string) int {
+		body := map[string]string{"card_key": cardKey}
+		buf := new(bytes.Buffer)
+		json.NewEncoder(buf).Encode(body)
+		req := httptest.NewRequest("POST", "/api/decks/"+d1+"/shop/buy", buf)
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, req)
+		return w.Code
+	}
+
+	if code := buyShopCard("knight"); code != 200 {
+		t.Fatalf("buy knight: got %d", code)
+	}
+	coll, _ := st.GetDeckCollection(context.Background(), d1)
+	if coll["knight"] != 1 {
+		t.Errorf("collection knight = %d, want 1", coll["knight"])
+	}
+	coins, _ := st.GetDeckCoins(context.Background(), d1)
+	if coins >= 100 {
+		t.Errorf("coins = %d, want deducted below 100", coins)
+	}
+
+	// Unknown card → 400; unknown deck → 404; missing body → 400
+	if code := buyShopCard("nonexistent"); code != 400 {
+		t.Errorf("unknown card: got %d, want 400", code)
+	}
+	req := httptest.NewRequest("POST", "/api/decks/nope/shop/buy", strings.NewReader(`{"card_key":"farmer"}`))
+	w := httptest.NewRecorder()
+	srv.ServeHTTP(w, req)
+	if w.Code != 404 {
+		t.Errorf("unknown deck: got %d, want 404", w.Code)
+	}
+	req = httptest.NewRequest("POST", "/api/decks/"+d1+"/shop/buy", strings.NewReader(`{}`))
+	w = httptest.NewRecorder()
+	srv.ServeHTTP(w, req)
+	if w.Code != 400 {
+		t.Errorf("empty body: got %d, want 400", w.Code)
 	}
 }

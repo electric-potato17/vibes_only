@@ -169,5 +169,75 @@
     "duration": 3,
     "color": "purple",
     "description": "When a modifier is applied to any card, this gains +2 score. Tests modifier chain trigger."
+  },
+  "area_scorer": {
+    "name": "Area Scorer",
+    "score": 0,
+    "duration": 3,
+    "color": "green",
+    "description": "When played, gain score equal to cards on your board. Tests ActionAddScoreBoard."
+  },
+  "right_trigger": {
+    "name": "Right Trigger",
+    "score": 0,
+    "duration": 3,
+    "color": "blue",
+    "description": "When played, next card in same hand play gains +3 score. Tests play_index positional effect."
+  },
+  "early_bird": {
+    "name": "Early Bird",
+    "score": 1,
+    "duration": 3,
+    "color": "yellow",
+    "description": "At turn start, gain 1 score. Tests EventTurnStart hook."
+  },
+  "hoarder": {
+    "name": "Hoarder",
+    "score": 0,
+    "duration": 3,
+    "color": "blue",
+    "description": "At turn start, draw 1 card. Tests EventTurnStart + draw effect."
+  },
+  "color_ward": {
+    "name": "Color Ward",
+    "score": 0,
+    "duration": 3,
+    "color": "purple",
+    "description": "When played, becomes a ghost for 3 turns. Ghost triggers on opponent playing red cards, gaining you 2 score."
+  },
+  "max_plays_ward": {
+    "name": "Max Plays Ward",
+    "score": 0,
+    "duration": 3,
+    "color": "purple",
+    "description": "When played, becomes a ghost for 3 turns. Ghost punishes opponent if they play 2+ cards in a turn."
+  },
+  "silence_ward": {
+    "name": "Silence Ward",
+    "score": 0,
+    "duration": 2,
+    "color": "purple",
+    "description": "When played, becomes a ghost for 2 turns. Ghost punishes opponent when they play cards."
+  },
+  "draw_denial": {
+    "name": "Draw Denial",
+    "score": 0,
+    "duration": 2,
+    "color": "purple",
+    "description": "When played, becomes a ghost for 2 turns. Ghost triggers on opponent turn start, gaining you 1 score."
+  },
+  "ritual_tracker": {
+    "name": "Ritual Tracker",
+    "score": 1,
+    "duration": 5,
+    "color": "yellow",
+    "description": "Tracks board state across turns. At turn end, if 3+ cards on board, gain 5 score."
+  },
+  "combo_chain": {
+    "name": "Combo Chain",
+    "score": 1,
+    "duration": 5,
+    "color": "green",
+    "description": "Rewards maintaining board presence. At turn end, gain score equal to cards on board."
   }
 }

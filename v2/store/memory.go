@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sort"
 	"strconv"
 	"sync"
 
@@ -1033,4 +1034,141 @@ func (s *MemoryStore) openPackInternal(deckID, packType string) ([]string, error
 		d.Collection[c]++
 	}
 	return result, nil
+}
+
+// ─── Shop ──────────────────────────────────────────────────────────────
+
+func (s *MemoryStore) GetShop(ctx context.Context, deckID string) ([]ShopItem, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	d, ok := s.decks[deckID]
+	if !ok {
+		return nil, fmt.Errorf("deck %s not found", deckID)
+	}
+
+	// Build shop inventory based on collection and some rules
+	// Cards not in collection or with low count have higher stock
+	inventory := buildShopInventory(d.Collection)
+	return inventory, nil
+}
+
+// BuyShopCard purchases one unit of cardKey from the shop inventory.
+// Stock is derived from the collection (buildShopInventory), so validation
+// and the mutation must happen under one lock hold.
+func (s *MemoryStore) BuyShopCard(ctx context.Context, deckID, cardKey string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	d, ok := s.decks[deckID]
+	if !ok {
+		return 0, fmt.Errorf("deck %s not found", deckID)
+	}
+
+	var item *ShopItem
+	inventory := buildShopInventory(d.Collection)
+	for i := range inventory {
+		if inventory[i].Key == cardKey {
+			item = &inventory[i]
+			break
+		}
+	}
+	if item == nil {
+		return 0, fmt.Errorf("%s is not sold here", cardKey)
+	}
+	if item.Stock <= 0 {
+		return 0, fmt.Errorf("%s is sold out", cardKey)
+	}
+	if d.Coins < item.Cost {
+		return 0, fmt.Errorf("not enough coins: need %d, have %d", item.Cost, d.Coins)
+	}
+
+	d.Coins -= item.Cost
+	d.Collection[cardKey]++
+	return d.Coins, nil
+}
+
+// buildShopInventory creates the shop inventory based on what the player has
+func buildShopInventory(collection map[string]int) []ShopItem {
+	// Base shop items - all available cards with prices
+	baseItems := map[string]struct {
+		cost        int
+		maxStock    int
+		description string
+	}{
+		"farmer":        {12, 5, "Score 2, Duration 1"},
+		"knight":        {20, 4, "Score 3, Duration 1"},
+		"red_ally":      {15, 3, "When any card played, +1 score"},
+		"salvager":      {18, 3, "When card discarded, draw 1"},
+		"gardener":      {25, 2, "Turn end: +1 per farmer in discard"},
+		"veteran":       {30, 2, "When played: +1 per 2 knights in discard"},
+		"coach":         {22, 3, "When played: draw 1 card"},
+		"farmer_lord":   {40, 1, "Turn end: if 3+ farmers in discard, +3 score"},
+		"modifier_magnet": {28, 2, "When modifier applied, +2 score"},
+	}
+
+	// Modifier cards
+	modItems := map[string]struct {
+		cost        int
+		maxStock    int
+		description string
+	}{
+		"mod_plus1":  {15, 3, "+1 Score to a card"},
+		"mod_delete": {20, 2, "Remove a card from deck"},
+		"mod_copy":   {25, 2, "Duplicate a card in deck"},
+		"mod_reroll": {18, 3, "Randomly transform a card"},
+	}
+
+	var items []ShopItem
+	// Add unit cards
+	for key, info := range baseItems {
+		owned := collection[key]
+		// Less stock if player already owns many
+		stock := info.maxStock - owned/3
+		if stock < 0 {
+			stock = 0
+		}
+		if stock > info.maxStock {
+			stock = info.maxStock
+		}
+		items = append(items, ShopItem{
+			Key:         key,
+			Name:        key, // Will be replaced by carddb.Name in UI
+			Cost:        info.cost,
+			Stock:       stock,
+			MaxStock:    info.maxStock,
+			Description: info.description,
+		})
+	}
+
+	// Add modifier cards
+	for key, info := range modItems {
+		owned := collection[key]
+		stock := info.maxStock - owned/2
+		if stock < 0 {
+			stock = 0
+		}
+		if stock > info.maxStock {
+			stock = info.maxStock
+		}
+		items = append(items, ShopItem{
+			Key:         key,
+			Name:        key,
+			Cost:        info.cost,
+			Stock:       stock,
+			MaxStock:    info.maxStock,
+			Description: info.description,
+		})
+	}
+
+	// Stable display order: cheap first, then alphabetical. Map ranges above
+	// are randomized, and the shop UI should not reshuffle between visits.
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].Cost != items[j].Cost {
+			return items[i].Cost < items[j].Cost
+		}
+		return items[i].Key < items[j].Key
+	})
+
+	return items
 }

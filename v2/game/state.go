@@ -15,26 +15,30 @@ const (
 	PhaseGameOver  Phase = "game_over"
 )
 
-// GameState is the full state of a game at a point in time.
-// It is derived by replaying the EVENT LOG from the initial state.
-// It is never persisted — only the event log is.
+// GameState is the incremental cache for event replay.
+// The event log is the source of truth; this avoids full re-scan per event.
+// Only fields that CANNOT be fully reconstructed from log alone are cached.
 type GameState struct {
-	Phase         Phase        `json:"phase"`
-	Turn          int          `json:"turn"`
-	CurrentTurn   int          `json:"current_turn"` // which player (0 or 1) can act
-	Player        [2]SideState `json:"player"`
-	DeckRemaining int          `json:"deck_remaining"`
-	DeckTotal     int          `json:"deck_total"`
-	Deck          *Deck        `json:"-"`
-	Discard       []string     `json:"discard"` // card keys in discard pile
-	Ghosts        []GhostEntry `json:"ghosts"`  // active ghost card effects
-	Winner        int          `json:"winner"`  // -1 = none, 0 or 1 = winner index
-	seed          int64        // shuffle seed, for deterministic replay
-	drawSeq       int          // monotonically increasing, for deterministic card IDs
-	config        GameConfig   // game rules config
-	// processed is the highest event seq replayed. Lives here so replay
-	// cursor is co-located with the state it tracks. JSON-skip via tag.
-	processed int `json:"-"`
+	Phase       Phase        `json:"phase"`
+	Turn        int          `json:"turn"`
+	CurrentTurn int          `json:"current_turn"`
+	Player      [2]SideState `json:"player"` // Hand, Board, Score — the 3 mutating fields
+	Deck        *Deck        `json:"-"`      // RNG state + remaining (CAN'T replay without sim)
+	Discard     []string     `json:"discard"`
+	Ghosts      []GhostEntry `json:"ghosts"` // TTL state (CAN'T replay without sim)
+	Winner      int          `json:"winner"`
+	drawSeq     int          `json:"-"`      // next CardID counter
+	// CurrentHandPlay holds the cards being played in the in-flight play_hand
+	// action, in play order. Populated by the engine at the start of each hand
+	// play so positional effects can peek at siblings via play_index.
+	// Transient — rebuilt on every play, never serialized.
+	CurrentHandPlay []CardInstance `json:"-"`
+	// BoardCountAtHandPlayStart is the number of cards on the player's board
+	// at the start of the current hand play. Used by ActionAddScoreBoard to
+	// count pre-existing board cards without including the cards being played.
+	BoardCountAtHandPlayStart int `json:"-"`
+	config    GameConfig
+	processed int `json:"-"` // replay cursor
 }
 
 // SideState holds one player's game state.
@@ -269,7 +273,6 @@ func NewGameWithDeckConfig(deckKeys []string, seed int64, cfg GameConfig) *GameS
 		Discard:     make([]string, 0),
 		Ghosts:      make([]GhostEntry, 0),
 		Winner:      -1,
-		seed:        seed,
 		processed:   -1,
 		config:      cfg,
 	}
@@ -289,28 +292,21 @@ func NewGameWithDeckConfig(deckKeys []string, seed int64, cfg GameConfig) *GameS
 		}
 	}
 
-	// Initialize deck counters
-	gs.DeckRemaining = gs.Deck.Remaining()
-	gs.DeckTotal = gs.Deck.Total()
-
 	return gs
 }
 
 // Clone returns a deep copy of the game state.
 func (gs *GameState) Clone() *GameState {
 	c := &GameState{
-		Phase:         gs.Phase,
-		Turn:          gs.Turn,
-		CurrentTurn:   gs.CurrentTurn,
-		Deck:          gs.Deck.Clone(),
-		DeckRemaining: gs.Deck.Remaining(),
-		DeckTotal:     gs.Deck.Total(),
-		Discard:       append([]string(nil), gs.Discard...),
-		Winner:        gs.Winner,
-		seed:          gs.seed,
-		drawSeq:       gs.drawSeq,
-		processed:     gs.processed,
-		config:        gs.config,
+		Phase:       gs.Phase,
+		Turn:        gs.Turn,
+		CurrentTurn: gs.CurrentTurn,
+		Deck:        gs.Deck.Clone(),
+		Discard:     append([]string(nil), gs.Discard...),
+		Winner:      gs.Winner,
+		drawSeq:     gs.drawSeq,
+		processed:   gs.processed,
+		config:      gs.config,
 	}
 
 	for i := range gs.Player {
@@ -320,6 +316,7 @@ func (gs *GameState) Clone() *GameState {
 			Score: gs.Player[i].Score,
 		}
 	}
+	c.Ghosts = cloneGhosts(gs.Ghosts)
 
 	return c
 }

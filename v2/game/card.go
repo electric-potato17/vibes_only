@@ -393,6 +393,210 @@ func init() {
 		}
 	})
 
+	// area_scorer: when played, gain score equal to cards on your board.
+	// Counts the pre-existing board only — the played card itself sits on
+	// the board transiently while its own trigger resolves, so it is
+	// excluded here rather than by ActionAddScoreBoard's raw count.
+	RegisterAction("area_scorer", EventCardPlayed, func(ev Event, gs *GameState, self CardRef) *Action {
+		card := gs.getCard(self)
+		if card == nil || card.Key != "area_scorer" {
+			return nil
+		}
+		count := len(gs.Player[self.Player].Board) - 1
+		if count <= 0 {
+			return nil
+		}
+		return &Action{
+			Type:    ActionAddScore,
+			Player:  self.Player,
+			Payload: map[string]any{"amount": count},
+		}
+	})
+
+	// right_trigger: when played, next card in same hand play gains +3 score.
+	// Tests positional play_index effect using CurrentHandPlay.
+	RegisterAction("right_trigger", EventCardPlayed, func(ev Event, gs *GameState, self CardRef) *Action {
+		card := gs.getCard(self)
+		if card == nil || card.Key != "right_trigger" {
+			return nil
+		}
+		playIdx := PayloadInt(ev.Payload, "play_index", -1)
+		handPlayLen := PayloadInt(ev.Payload, "hand_play_len", 0)
+		if playIdx < 0 {
+			return nil
+		}
+		// If not the last card played, boost the next card
+		if playIdx < handPlayLen-1 && playIdx+1 < len(gs.CurrentHandPlay) {
+			nextCard := &gs.CurrentHandPlay[playIdx+1]
+			nextCard.TmpScore += 3
+		}
+		return nil // no action, just side-effect on next card
+	})
+
+	// early_bird: at turn start, gain 1 score.
+	// Tests EventTurnStart hook.
+	RegisterAction("early_bird", EventTurnStart, func(ev Event, gs *GameState, self CardRef) *Action {
+		card := gs.getCard(self)
+		if card == nil || card.Key != "early_bird" {
+			return nil
+		}
+		return &Action{
+			Type:    ActionAddScore,
+			Player:  self.Player,
+			Payload: map[string]any{"amount": 1},
+		}
+	})
+
+	// hoarder: at turn start, draw 1 then discard 1.
+	// Tests EventTurnStart + ActionDrawCard + discard flow.
+	RegisterAction("hoarder", EventTurnStart, func(ev Event, gs *GameState, self CardRef) *Action {
+		card := gs.getCard(self)
+		if card == nil || card.Key != "hoarder" {
+			return nil
+		}
+		// Draw 1, then we'll need to discard 1 - for now just draw
+		// The discard could be a separate action or player choice
+		return &Action{
+			Type:    ActionDrawCard,
+			Player:  self.Player,
+			Payload: map[string]any{"amount": 1},
+	}
+})
+
+	// ─── Prevention / Disruption Cards ──────────────────────────────────────
+	// These use opponent_card_played event + ghost system for duration
+
+	// color_ward: when played, becomes a ghost for 3 turns.
+	// Ghost triggers on opponent_card_played of chosen color, negates it.
+	RegisterAction("color_ward", EventCardPlayed, func(ev Event, gs *GameState, self CardRef) *Action {
+		card := gs.getCard(self)
+		if card == nil || card.Key != "color_ward" {
+			return nil
+		}
+		return nil // ghost handles the effect
+	})
+
+	// color_ward ghost: handles opponent_card_played (and others)
+	RegisterAction("color_ward", EventOpponentCardPlayed, func(ev Event, gs *GameState, self CardRef) *Action {
+		color := PayloadString(ev.Payload, "color")
+		if color != "red" {
+			return nil
+		}
+		return &Action{
+			Type:    ActionAddScore,
+			Player:  self.Player,
+			Payload: map[string]any{"amount": 2},
+		}
+	})
+
+	// max_plays_ward: limits opponent to 1 card play per turn for 3 turns
+	RegisterAction("max_plays_ward", EventCardPlayed, func(ev Event, gs *GameState, self CardRef) *Action {
+		card := gs.getCard(self)
+		if card == nil || card.Key != "max_plays_ward" {
+			return nil
+		}
+		return nil
+	})
+
+	// max_plays_ward ghost: on opponent_card_played, if they played 2nd+ card, punish
+	RegisterAction("max_plays_ward", EventOpponentCardPlayed, func(ev Event, gs *GameState, self CardRef) *Action {
+		playIdx := PayloadInt(ev.Payload, "play_index", -1)
+		if playIdx > 0 {
+			return &Action{
+				Type:    ActionAddScore,
+				Player:  self.Player,
+				Payload: map[string]any{"amount": 3},
+			}
+		}
+		return nil
+	})
+
+	// silence_ward: disables opponent's hand effects for 2 turns
+	RegisterAction("silence_ward", EventCardPlayed, func(ev Event, gs *GameState, self CardRef) *Action {
+		card := gs.getCard(self)
+		if card == nil || card.Key != "silence_ward" {
+			return nil
+		}
+		return nil
+	})
+
+	// silence_ward ghost: on opponent_card_played, negate their on-play score effects
+	RegisterAction("silence_ward", EventOpponentCardPlayed, func(ev Event, gs *GameState, self CardRef) *Action {
+		return &Action{
+			Type:    ActionAddScore,
+			Player:  self.Player,
+			Payload: map[string]any{"amount": 2},
+		}
+	})
+
+	// draw_denial: on opponent turn start, they draw less for 2 turns
+	RegisterAction("draw_denial", EventCardPlayed, func(ev Event, gs *GameState, self CardRef) *Action {
+		card := gs.getCard(self)
+		if card == nil || card.Key != "draw_denial" {
+			return nil
+		}
+		return nil
+	})
+
+	// draw_denial ghost: triggers on opponent's turn_start
+	RegisterAction("draw_denial", EventTurnStart, func(ev Event, gs *GameState, self CardRef) *Action {
+		if ev.Player != self.Player {
+			return &Action{
+				Type:    ActionAddScore,
+				Player:  self.Player,
+				Payload: map[string]any{"amount": 1},
+			}
+		}
+		return nil
+	})
+
+	// ─── Multi-Turn Ritual Cards ────────────────────────────────────────────
+	// Track play patterns across turns using turn_start
+
+	// ritual_tracker: tracks color sequences across turns
+	RegisterAction("ritual_tracker", EventCardPlayed, func(ev Event, gs *GameState, self CardRef) *Action {
+		card := gs.getCard(self)
+		if card == nil || card.Key != "ritual_tracker" {
+			return nil
+		}
+		return nil
+	})
+
+	// ritual_tracker ghost: on turn_end, check if sequence completed
+	RegisterAction("ritual_tracker", EventTurnEnd, func(ev Event, gs *GameState, self CardRef) *Action {
+		boardCount := len(gs.Player[self.Player].Board)
+		if boardCount >= 3 {
+			return &Action{
+				Type:    ActionAddScore,
+				Player:  self.Player,
+				Payload: map[string]any{"amount": 5},
+			}
+		}
+		return nil
+	})
+
+	// combo_chain: rewards consecutive turns with combos
+	RegisterAction("combo_chain", EventCardPlayed, func(ev Event, gs *GameState, self CardRef) *Action {
+		card := gs.getCard(self)
+		if card == nil || card.Key != "combo_chain" {
+			return nil
+		}
+		return nil
+	})
+
+	// combo_chain ghost: on turn_end, if combo happened this turn, build streak
+	RegisterAction("combo_chain", EventTurnEnd, func(ev Event, gs *GameState, self CardRef) *Action {
+		boardCount := len(gs.Player[self.Player].Board)
+		if boardCount > 0 {
+			return &Action{
+				Type:    ActionAddScore,
+				Player:  self.Player,
+				Payload: map[string]any{"amount": boardCount},
+			}
+		}
+		return nil
+	})
+
 	// ─── Default Color Combos ───────────────────────────────────────────────
 	// These fire when a player plays 3+ cards of the same color in one hand.
 

@@ -24,7 +24,9 @@ func Format(ev api.Event) (logLine, animText string) {
 	case "card_discarded":
 		return fmt.Sprintf("P%d discarded %s 🗑", ev.Player, ev.Detail), ev.Detail + " 🗑"
 	case "turn_end":
-		return "→ turn " + ev.Detail, ""
+		// Engine emits turn_end without a Detail (the turn number rides on
+		// turn_start's payload), so name the player instead.
+		return fmt.Sprintf("P%d ended turn", ev.Player), ""
 	case "deck_exhausted":
 		return "🔄 " + ev.Detail, "🔄 " + ev.Detail
 	case "game_over":

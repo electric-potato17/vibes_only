@@ -82,3 +82,15 @@ func Describe(k string) Def {
 	}
 	return Def{Name: k}
 }
+
+// KeyByName reverses Name: display name → card key. Used by log/history
+// consumers that only have an event's Detail (the engine emits card.Name()).
+// Unknown names → "". First match wins; names are unique in card_data.json.
+func KeyByName(name string) string {
+	for k, d := range defs {
+		if d.Name == name {
+			return k
+		}
+	}
+	return ""
+}

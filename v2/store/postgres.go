@@ -397,6 +397,94 @@ func (s *PostgresStore) GetPackCatalog(ctx context.Context) ([]PackInfo, error) 
 	return catalog, nil
 }
 
+// GetShop returns the buyable card shop inventory for a deck.
+// Delegates to the same logic as MemoryStore for consistency.
+func (s *PostgresStore) GetShop(ctx context.Context, deckID string) ([]ShopItem, error) {
+	// Fetch deck collection
+	var collection map[string]int
+	err := s.pool.QueryRow(ctx,
+		`SELECT collection FROM decks WHERE id = $1`,
+		deckID,
+	).Scan(&collection)
+	if err != nil {
+		return nil, fmt.Errorf("fetch collection: %w", err)
+	}
+
+	return buildShopInventory(collection), nil
+}
+
+// BuyShopCard purchases one unit of cardKey from the shop inventory.
+// Stock is derived from the collection, so the transaction re-reads the
+// collection to validate stock, then deducts coins and bumps the count.
+func (s *PostgresStore) BuyShopCard(ctx context.Context, deckID, cardKey string) (int, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("begin transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var coins int
+	var collectionRaw []byte
+	err = tx.QueryRow(ctx,
+		`SELECT coins, collection FROM decks WHERE id = $1`,
+		deckID,
+	).Scan(&coins, &collectionRaw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, fmt.Errorf("deck %s not found", deckID)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("fetch deck: %w", err)
+	}
+	var collection map[string]int
+	_ = json.Unmarshal(collectionRaw, &collection)
+	if collection == nil {
+		collection = make(map[string]int)
+	}
+
+	var item *ShopItem
+	inventory := buildShopInventory(collection)
+	for i := range inventory {
+		if inventory[i].Key == cardKey {
+			item = &inventory[i]
+			break
+		}
+	}
+	if item == nil {
+		return 0, fmt.Errorf("%s is not sold here", cardKey)
+	}
+	if item.Stock <= 0 {
+		return 0, fmt.Errorf("%s is sold out", cardKey)
+	}
+	if coins < item.Cost {
+		return 0, fmt.Errorf("not enough coins: need %d, have %d", item.Cost, coins)
+	}
+
+	err = tx.QueryRow(ctx,
+		`UPDATE decks SET coins = coins - $1 WHERE id = $2 RETURNING coins`,
+		item.Cost, deckID,
+	).Scan(&coins)
+	if err != nil {
+		return 0, fmt.Errorf("deduct coins: %w", err)
+	}
+
+	_, err = tx.Exec(ctx,
+		`UPDATE decks SET collection = jsonb_set(
+			COALESCE(collection, '{}'),
+			'{`+cardKey+`}',
+			COALESCE((collection->>'`+cardKey+`')::int, 0) + 1
+		) WHERE id = $1`,
+		deckID,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("add card to collection: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("commit transaction: %w", err)
+	}
+	return coins, nil
+}
+
 // OpenPack opens a booster pack for the deck.
 // Uses a transaction to ensure atomicity: deduct coins + add cards.
 func (s *PostgresStore) OpenPack(ctx context.Context, deckID, packType string) ([]string, error) {

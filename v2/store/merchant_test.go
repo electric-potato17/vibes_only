@@ -1,6 +1,7 @@
 package store
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -366,5 +367,87 @@ func TestMemoryStore_BuyContact_DiscountAll(t *testing.T) {
 		if result.CoinsChange != -int(float64(originalCost)*0.8) {
 			t.Logf("Note: discount not exact due to int truncation, got %d expected ~%d", result.CoinsChange, -int(float64(originalCost)*0.8))
 		}
+	}
+}
+func TestMemoryStore_BuyShopCard(t *testing.T) {
+	s := NewMemoryStore()
+
+	deck, err := s.CreateDeck(ctx, "p1", "Shop Deck")
+	if err != nil {
+		t.Fatalf("CreateDeck: %v", err)
+	}
+	if err := s.AwardDeckCoins(ctx, deck.ID, 100); err != nil {
+		t.Fatalf("award: %v", err)
+	}
+	if err := s.SaveDeckCollection(ctx, deck.ID, map[string]int{"farmer": 12}); err != nil {
+		t.Fatalf("save collection: %v", err)
+	}
+
+	// farmer stock = maxStock 5 - owned/3 (12/3=4) → 1 unit left
+	inventory, err := s.GetShop(ctx, deck.ID)
+	if err != nil {
+		t.Fatalf("GetShop: %v", err)
+	}
+	var farmer ShopItem
+	for _, it := range inventory {
+		if it.Key == "farmer" {
+			farmer = it
+		}
+	}
+	if farmer.Stock != 1 {
+		t.Fatalf("farmer stock = %d, want 1 (5 - 12/3)", farmer.Stock)
+	}
+
+	coins, err := s.BuyShopCard(ctx, deck.ID, "farmer")
+	if err != nil {
+		t.Fatalf("BuyShopCard: %v", err)
+	}
+	if coins != 100-farmer.Cost {
+		t.Errorf("coins = %d, want %d", coins, 100-farmer.Cost)
+	}
+
+	coll, _ := s.GetDeckCollection(ctx, deck.ID)
+	if coll["farmer"] != 13 {
+		t.Errorf("collection farmer = %d, want 13", coll["farmer"])
+	}
+
+	// Each purchase raises the owned count, which lowers derived stock.
+	// Keep buying until the shelf is genuinely empty (owned/3 >= maxStock).
+	bought := 1
+	for {
+		c, err := s.BuyShopCard(ctx, deck.ID, "farmer")
+		if err != nil {
+			if !strings.Contains(err.Error(), "sold out") {
+				t.Fatalf("buy %d: err = %v, want sold out", bought+1, err)
+			}
+			break
+		}
+		bought++
+		if c >= 100-farmer.Cost*bought+farmer.Cost || c < 0 {
+			t.Fatalf("coins %d inconsistent after %d buys at %d each", c, bought, farmer.Cost)
+		}
+		if bought > 20 {
+			t.Fatal("stock never ran out")
+		}
+	}
+	coll, _ = s.GetDeckCollection(ctx, deck.ID)
+	if coll["farmer"] != 12+bought {
+		t.Errorf("collection farmer = %d, want %d", coll["farmer"], 12+bought)
+	}
+
+	// Not enough coins: drain wallet below farmer_lord's cost first.
+	if err := s.AwardDeckCoins(ctx, deck.ID, -10000); err != nil {
+		t.Fatalf("drain coins: %v", err)
+	}
+	if _, err := s.BuyShopCard(ctx, deck.ID, "farmer_lord"); err == nil || !strings.Contains(err.Error(), "not enough coins") {
+		t.Errorf("broke buy err = %v, want not enough coins", err)
+	}
+
+	// Unknown card / unknown deck
+	if _, err := s.BuyShopCard(ctx, deck.ID, "nonexistent"); err == nil {
+		t.Error("unknown card: want error")
+	}
+	if _, err := s.BuyShopCard(ctx, "nodeck", "farmer"); err == nil {
+		t.Error("unknown deck: want error")
 	}
 }

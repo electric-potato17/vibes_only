@@ -18,15 +18,24 @@ func ascii(t *testing.T) {
 	t.Cleanup(func() { lipgloss.SetColorProfile(old) })
 }
 
-// stubContents fills every slot with a recognizable single line.
-func stubContents() map[Region]string {
-	return map[Region]string{
-		YouBoard:  "B-you",
-		EnemyBoard: "B-enemy",
-		Log:       "D-log",
-		Floaters:  "·",
-		Info:      "D-info",
-		Hand:      "H-hand",
+// stubBody fills every slot with a recognizable single line.
+func stubBody() BodyFn {
+	return func(r Region, w, h int) string {
+		switch r {
+		case YouBoard:
+			return "B-you"
+		case EnemyBoard:
+			return "B-enemy"
+		case Log:
+			return "D-log"
+		case Floaters:
+			return "·"
+		case Info:
+			return "D-info"
+		case Hand:
+			return "H-hand"
+		}
+		return ""
 	}
 }
 
@@ -42,7 +51,7 @@ func TestPlaceGoldenWidths(t *testing.T) {
 	ascii(t)
 	for _, w := range []int{80, 100, 124} {
 		layout.Resize(w, 40)
-		out := layout.Place(stubContents(), stubKB(false, 0))
+		out := layout.Place(stubBody(), stubBody()(Floaters, 0, 0), stubKB(false, 0))
 		lines := strings.Split(out, "\n")
 		if len(lines) < 3 {
 			t.Fatalf("w=%d: expected ≥3 bands (boards/middle/hand), got %d:\n%s", w, len(lines), out)
@@ -68,7 +77,7 @@ func TestZoomedStrips(t *testing.T) {
 	ascii(t)
 	layout.Resize(100, 40)
 	for focus, name := range map[int]string{0: "boards", 1: "log", 2: "info", 3: "hand"} {
-		out := ansi.Strip(layout.Place(stubContents(), stubKB(true, focus)))
+		out := ansi.Strip(layout.Place(stubBody(), stubBody()(Floaters, 0, 0), stubKB(true, focus)))
 		n := strings.Count(out, "▣")
 		if n < 2 {
 			t.Errorf("%s zoomed: got %d ▣ strips, want ≥2:\n%s", name, n, out)
@@ -84,8 +93,8 @@ func TestFocusBorderFollowsKeyboard(t *testing.T) {
 	defer lipgloss.SetColorProfile(old)
 	layout.Resize(124, 40)
 
-	focus0 := layout.Place(stubContents(), stubKB(false, 0))
-	focus3 := layout.Place(stubContents(), stubKB(false, 3))
+	focus0 := layout.Place(stubBody(), stubBody()(Floaters, 0, 0), stubKB(false, 0))
+	focus3 := layout.Place(stubBody(), stubBody()(Floaters, 0, 0), stubKB(false, 3))
 
 	// Focus marker lands on different bands: boards = first band, hand = last.
 	first := func(out string) string { return strings.Split(out, "\n")[0] }

@@ -48,6 +48,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/decks/{id}/shop/catalog", s.handleShopCatalog)
 	s.mux.HandleFunc("POST /api/decks/{id}/shop/open-pack", s.handleOpenPack)
 	s.mux.HandleFunc("POST /api/decks/{id}/shop/sell", s.handleSellCard)
+	s.mux.HandleFunc("GET /api/decks/{id}/shop", s.handleGetShop)
+	s.mux.HandleFunc("POST /api/decks/{id}/shop/buy", s.handleShopBuy)
 	s.mux.HandleFunc("GET /api/decks/{id}/collection", s.handleGetCollection)
 	s.mux.HandleFunc("POST /api/decks/{id}/currency", s.handleAwardCoins)
 	s.mux.HandleFunc("GET /api/decks/{id}/currency", s.handleGetCoins)
@@ -852,6 +854,49 @@ func (s *Server) handleGetCollection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{"cards": cards})
+}
+
+// GET /api/decks/{id}/shop - Returns the buyable card shop inventory for a deck
+func (s *Server) handleGetShop(w http.ResponseWriter, r *http.Request) {
+	deckID := r.PathValue("id")
+	inventory, err := s.Store.GetShop(r.Context(), deckID)
+	if err != nil {
+		log.Printf("GetShop: %v", err)
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"inventory": inventory})
+}
+
+// POST /api/decks/{id}/shop/buy - Body: { "card_key": "farmer" }
+// Buys one unit from the shop inventory. Returns the new coin balance.
+func (s *Server) handleShopBuy(w http.ResponseWriter, r *http.Request) {
+	deckID := r.PathValue("id")
+	var body struct {
+		CardKey string `json:"card_key"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "card_key required")
+		return
+	}
+
+	coins, err := s.Store.BuyShopCard(r.Context(), deckID, body.CardKey)
+	if err != nil {
+		msg := err.Error()
+		switch {
+		case strings.Contains(msg, "not found"):
+			writeError(w, http.StatusNotFound, msg)
+		case strings.Contains(msg, "sold out"),
+			strings.Contains(msg, "not sold here"),
+			strings.Contains(msg, "not enough coins"):
+			writeError(w, http.StatusBadRequest, msg)
+		default:
+			log.Printf("BuyShopCard: %v", err)
+			writeError(w, http.StatusInternalServerError, "internal error")
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"coins": coins, "ok": true})
 }
 
 // GET /api/decks/{id}/currency - Returns deck's coin balance

@@ -56,7 +56,14 @@ func chromeBox(title string, focused bool, body string, w, h int) string {
 	return ui.Chrome(title, focused, body, w, h)
 }
 
-// Place assembles the full frame from rendered slot bodies.
+// BodyFn lazily renders one region's body at the size the layout site needs.
+// Layout owns ALL geometry; panels never guess their box size (the old
+// pre-rendered-strings contract made every dim-respecting panel render "" at
+// zero dims — empty boards/log/info everywhere).
+type BodyFn func(r Region, w, h int) string
+
+// Place assembles the full frame, asking body for each slot as needed.
+// floaters arrives pre-rendered (AnimStrip needs events+cursor, not geometry).
 //
 // Unzoomed: boards top row edge-anchored (gap ≥2), middle flex row
 // LOG | FLOATERS | INFO (floaters boxed ≥124 cols, bare+truncated below;
@@ -64,18 +71,18 @@ func chromeBox(title string, focused bool, body string, w, h int) string {
 //
 // Zoomed: the focused region expands; every other region collapses to its
 // one-line "▣" strip. Focus styling comes entirely from kb.
-func (l *Layout) Place(c map[Region]string, kb *Keyboard) string {
+func (l *Layout) Place(body BodyFn, floaters string, kb *Keyboard) string {
 	focus := kb.Focus()
 	if focus < 0 || focus > 3 {
 		focus = 0
 	}
 	if kb.Zoomed() {
-		return l.zoomed(c, focus)
+		return l.zoomed(body, floaters, focus)
 	}
 	return strings.Join([]string{
-		l.topRow(c, focus),
-		l.middleRow(c, focus),
-		l.handRow(c[Hand], focus == 3),
+		l.topRow(body, focus),
+		l.middleRow(body, floaters, focus),
+		l.handRow(body(Hand, max(60, termW()-6), 0), focus == 3),
 	}, "\n")
 }
 
@@ -92,40 +99,42 @@ func strip(body string) string {
 }
 
 // zoomed renders zoom-in mode: focused region wide, others as strips.
-func (l *Layout) zoomed(c map[Region]string, focus int) string {
+func (l *Layout) zoomed(body BodyFn, floaters string, focus int) string {
 	w := termW()
 	switch focus {
 	case 0: // boards expand
-		body := strings.Join([]string{
-			ui.FocusHead.Render("🧑 YOU") + "   " + firstLine(c[YouBoard]),
+		you := firstLine(body(YouBoard, boardBoxWidth, 6))
+		enemy := firstLine(body(EnemyBoard, boardBoxWidth, 6))
+		inner := strings.Join([]string{
+			ui.FocusHead.Render("🧑 YOU") + "   " + you,
 			"",
-			ui.Dim.Render("👾 ENEMY") + "   " + firstLine(c[EnemyBoard]),
+			ui.Dim.Render("👾 ENEMY") + "   " + enemy,
 		}, "\n")
 		return strings.Join([]string{
-			strip(c[Hand]),
-			strip(c[Log] + "\n" + c[Info]),
-			chromeBox("🏰 BOARDS", true, body, max(60, w-4)-2, 0),
+			strip(body(Hand, 40, 2)),
+			strip(body(Log, 40, 2) + "\n" + body(Info, 40, 2)),
+			chromeBox("🏰 BOARDS", true, inner, max(60, w-4)-2, 0),
 		}, "\n")
 	case 3: // hand expands, live info beside it
 		infoW := boardBoxWidth
 		handW := max(40, w-infoW-8)
 		return strings.Join([]string{
-			strip(c[YouBoard] + "\n" + c[EnemyBoard]),
-			strip(c[Log] + "\n" + c[Info]),
+			strip(body(YouBoard, boardBoxWidth, 2) + "\n" + body(EnemyBoard, boardBoxWidth, 2)),
+			strip(body(Log, 40, 2) + "\n" + body(Info, 40, 2)),
 			lipgloss.JoinHorizontal(lipgloss.Left,
-				chromeBox("🃏 HAND", true, c[Hand], handW-2, 0),
+				chromeBox("🃏 HAND", true, body(Hand, handW-2, 0), handW-2, 0),
 				strings.Repeat(" ", 4),
-				chromeBox("🔍 INFO", false, c[Info], infoW, 11)),
+				chromeBox("🔍 INFO", false, body(Info, infoW, 9), infoW, 11)),
 		}, "\n")
 	default: // details row expands
 		half := max(20, (w-24)/2)
 		return strings.Join([]string{
-			strip(c[YouBoard] + "\n" + c[EnemyBoard]),
-			strip(c[Hand]),
+			strip(body(YouBoard, boardBoxWidth, 2) + "\n" + body(EnemyBoard, boardBoxWidth, 2)),
+			strip(body(Hand, 40, 2)),
 			flexRow(
-				chromeBox("📜 LOG", true, c[Log], half-4, 12),
-				bareFloaters(c[Floaters], 12),
-				chromeBox("🔍 INFO", true, c[Info], half-4, 15)),
+				chromeBox("📜 LOG", true, body(Log, half-4, 10), half-4, 12),
+				bareFloaters(floaters, 12),
+				chromeBox("🔍 INFO", true, body(Info, half-4, 13), half-4, 15)),
 		}, "\n")
 	}
 }
@@ -139,9 +148,9 @@ func firstLine(s string) string {
 }
 
 // topRow places YOU left-edge, ENEMY right-edge with ≥2 gap.
-func (l *Layout) topRow(c map[Region]string, focus int) string {
-	you := chromeBox("🧑 YOU", focus == 0, c[YouBoard], boardBoxWidth, 8)
-	enemy := chromeBox("👾 ENEMY", false, c[EnemyBoard], boardBoxWidth, 8)
+func (l *Layout) topRow(body BodyFn, focus int) string {
+	you := chromeBox("🧑 YOU", focus == 0, body(YouBoard, boardBoxWidth, 6), boardBoxWidth, 8)
+	enemy := chromeBox("👾 ENEMY", false, body(EnemyBoard, boardBoxWidth, 6), boardBoxWidth, 8)
 	gap := termW() - lipgloss.Width(you) - lipgloss.Width(enemy)
 	if gap < 2 {
 		gap = 2
@@ -152,7 +161,7 @@ func (l *Layout) topRow(c map[Region]string, focus int) string {
 // middleRow lays out LOG | FLOATERS | INFO with tops aligned. A boxed floater
 // needs ≥124 cols; below that it goes bare (truncated to the gap), and below
 // 100 the side boxes slim down (legacy bottomRowView arithmetic).
-func (l *Layout) middleRow(c map[Region]string, focus int) string {
+func (l *Layout) middleRow(body BodyFn, floaters string, focus int) string {
 	w := termW()
 	sideW := boardBoxWidth
 	boxed := w >= 124
@@ -167,8 +176,9 @@ func (l *Layout) middleRow(c map[Region]string, focus int) string {
 		}
 	}
 
-	logBox := chromeBox("📜 LOG", focus == 1, c[Log], sideW, 10)
-	infoBody := c[Info]
+	logBox := chromeBox("📜 LOG", focus == 1, body(Log, sideW, 8), sideW, 10)
+
+	infoBody := body(Info, sideW, 9)
 	if infoBody == "" {
 		infoBody = ui.Dim.Render("(no card)")
 	}
@@ -181,9 +191,9 @@ func (l *Layout) middleRow(c map[Region]string, focus int) string {
 		if fw < 20 {
 			fw = 20
 		}
-		mid = chromeBox("✦ FLOATING TEXT", false, c[Floaters], fw, 6)
+		mid = chromeBox("✦ FLOATING TEXT", false, floaters, fw, 6)
 	} else {
-		mid = bareFloaters(c[Floaters], cap)
+		mid = bareFloaters(floaters, cap)
 	}
 	return flexRow(logBox, mid, infoBox)
 }
