@@ -15,43 +15,38 @@ func TestMenuHandleKeyNavigation(t *testing.T) {
 		{ID: "c", Name: "C", Description: "desc C", Cards: map[string]int{"gardener": 10}},
 	}, "")
 
-	// Initial cursor at 0
-	if m.cursor != 0 {
-		t.Errorf("initial cursor = %d, want 0", m.cursor)
+	if sel := m.list.Sel(); sel != 0 {
+		t.Errorf("initial sel = %d, want 0", sel)
 	}
 
-	// Down moves forward
 	m.HandleKey(nil, "down")
-	if m.cursor != 1 {
-		t.Errorf("after down cursor = %d, want 1", m.cursor)
+	if sel := m.list.Sel(); sel != 1 {
+		t.Errorf("after down sel = %d, want 1", sel)
 	}
 
-	// Up moves back
 	m.HandleKey(nil, "up")
-	if m.cursor != 0 {
-		t.Errorf("after up cursor = %d, want 0", m.cursor)
+	if sel := m.list.Sel(); sel != 0 {
+		t.Errorf("after up sel = %d, want 0", sel)
 	}
 
-	// J/K aliases
 	m.HandleKey(nil, "j")
-	if m.cursor != 1 {
-		t.Errorf("after j cursor = %d, want 1", m.cursor)
+	if sel := m.list.Sel(); sel != 1 {
+		t.Errorf("after j sel = %d, want 1", sel)
 	}
 	m.HandleKey(nil, "k")
-	if m.cursor != 0 {
-		t.Errorf("after k cursor = %d, want 0", m.cursor)
+	if sel := m.list.Sel(); sel != 0 {
+		t.Errorf("after k sel = %d, want 0", sel)
 	}
 
-	// Clamp at bounds
 	m.HandleKey(nil, "up")
-	if m.cursor != 0 {
-		t.Errorf("clamp up: cursor = %d, want 0", m.cursor)
+	if sel := m.list.Sel(); sel != 0 {
+		t.Errorf("clamp up: sel = %d, want 0", sel)
 	}
 	for i := 0; i < 5; i++ {
 		m.HandleKey(nil, "down")
 	}
-	if m.cursor != 2 {
-		t.Errorf("clamp down: cursor = %d, want 2", m.cursor)
+	if sel := m.list.Sel(); sel != 2 {
+		t.Errorf("clamp down: sel = %d, want 2", sel)
 	}
 }
 
@@ -68,7 +63,7 @@ func TestMenuHandleKeyEnterEmitsAction(t *testing.T) {
 		{ID: "b", Name: "B", Description: "desc B", Cards: map[string]int{"knight": 10}},
 	}, "")
 
-	// Enter on first item
+	// Enter on first item selects it
 	a := m.HandleKey(nil, "enter")
 	if a == nil || a.Type != MenuActionType || a.Payload["preset_id"] != "a" {
 		t.Errorf("enter on first: got %+v", a)
@@ -82,13 +77,96 @@ func TestMenuHandleKeyEnterEmitsAction(t *testing.T) {
 	}
 }
 
+func TestMenuExpandCollapse(t *testing.T) {
+	m := NewMenu()
+	m.SetPresets([]api.PresetDeck{
+		{ID: "a", Name: "A", Description: "desc A", Cards: map[string]int{"farmer": 10}},
+	}, "")
+
+	if m.list.visibleRows() != 1 {
+		t.Fatalf("initial visible rows = %d, want 1", m.list.visibleRows())
+	}
+
+	// Right expands
+	m.HandleKey(nil, "right")
+	if m.list.visibleRows() != 2 {
+		t.Errorf("after right visible rows = %d, want 2", m.list.visibleRows())
+	}
+
+	// From content row, Enter still selects the focused item's action
+	a := m.HandleKey(nil, "enter")
+	if a == nil || a.Payload["preset_id"] != "a" {
+		t.Errorf("enter after expand: got %+v", a)
+	}
+
+	// Left collapses
+	m.HandleKey(nil, "left")
+	if m.list.visibleRows() != 1 {
+		t.Errorf("after left visible rows = %d, want 1", m.list.visibleRows())
+	}
+}
+
+func TestMenuViewExpandShowsContent(t *testing.T) {
+	m := NewMenu()
+	m.SetPresets([]api.PresetDeck{
+		{ID: "a", Name: "A", Cards: map[string]int{"farmer": 2, "knight": 1}},
+	}, "")
+
+	// Collapsed: header only, no content line. Selection marker varies by focus.
+	base := m.View(nil, 80, 24)
+	if !strings.Contains(base, "A · 3 cards") {
+		t.Errorf("collapsed view: %s", base)
+	}
+
+	// Expand, then the content (card breakdown) renders under the header.
+	m.HandleKey(nil, "right")
+	exp := strings.ToLower(m.View(nil, 80, 24))
+	if !strings.Contains(exp, "a · 3 cards") {
+		t.Errorf("expanded view should still show header: %s", exp)
+	}
+	if !strings.Contains(exp, "farmer") || !strings.Contains(exp, "knight") {
+		t.Errorf("expanded view should show card content: %s", exp)
+	}
+
+	// Left collapses back to header-only.
+	m.HandleKey(nil, "left")
+	after := m.View(nil, 80, 24)
+	if after != base {
+		t.Errorf("collapse should restore collapsed view:\n--- after ---\n%s\n--- base ---\n%s", after, base)
+	}
+}
+
+func TestMenuEscCollapsesOpenPreset(t *testing.T) {
+	m := NewMenu()
+	m.SetPresets([]api.PresetDeck{
+		{ID: "a", Name: "A", Description: "desc A", Cards: map[string]int{"farmer": 10}},
+	}, "")
+
+	m.HandleKey(nil, "right")
+	if m.list.visibleRows() != 2 {
+		t.Fatalf("after right visible rows = %d, want 2", m.list.visibleRows())
+	}
+
+	// esc collapses (menu presets have no BackKey).
+	if a := m.HandleKey(nil, "esc"); a != nil {
+		t.Errorf("esc should collapse, got action %+v", a)
+	}
+	if m.list.visibleRows() != 1 {
+		t.Errorf("after esc visible rows = %d, want 1", m.list.visibleRows())
+	}
+
+	// esc at root stays a no-op for the menu.
+	if a := m.HandleKey(nil, "esc"); a != nil {
+		t.Errorf("esc at menu root: got action %+v, want nil", a)
+	}
+}
+
 func TestMenuViewNotLoaded(t *testing.T) {
 	m := NewMenu()
 	view := m.View(nil, 80, 24)
 	if view == "" {
 		t.Error("view should not be empty")
 	}
-	// Should contain loading text (dimmed)
 	if !strings.Contains(view, "loading") {
 		t.Errorf("view should show loading: %s", view)
 	}
@@ -105,10 +183,6 @@ func TestMenuViewWithPresets(t *testing.T) {
 	if !strings.Contains(view, "Balanced Starter") || !strings.Contains(view, "Aggro") {
 		t.Errorf("view should show preset names: %s", view)
 	}
-	if !strings.Contains(view, "farmer") || !strings.Contains(view, "knight") {
-		t.Errorf("view should show card keys: %s", view)
-	}
-	// Selected item should have focus style (▶ prefix)
 	if !strings.Contains(view, "▶") {
 		t.Errorf("view should show selection indicator: %s", view)
 	}
@@ -123,25 +197,10 @@ func TestMenuViewWithError(t *testing.T) {
 	}
 }
 
-func TestMenuCenterUsesCellWidth(t *testing.T) {
-	// Emoji are 2 cells wide; center() should use ui.Width not len()
-	m := NewMenu()
-	m.SetPresets([]api.PresetDeck{
-		{ID: "test", Name: "Test 🎮", Description: "desc", Cards: map[string]int{"farmer": 10}},
-	}, "")
-
-	// Wide terminal - should center properly
-	view := m.View(nil, 80, 24)
-	if view == "" {
-		t.Error("view should not be empty")
-	}
-	// Just verify it doesn't panic and produces output
-}
-
 func TestSortedKeysStable(t *testing.T) {
 	keys := sortedKeys(map[string]int{
-		"knight":  10,
-		"farmer":  5,
+		"knight":   10,
+		"farmer":   5,
 		"gardener": 3,
 	})
 	expected := []string{"farmer", "gardener", "knight"}

@@ -112,9 +112,15 @@ func newLockedBuffer() *lockedBuffer { return &lockedBuffer{b: bytes.NewBuffer(n
 
 func (l *lockedBuffer) Read(p []byte) (int, error) {
 	l.mu.Lock()
-	n, err := l.b.Read(p)
-	l.mu.Unlock()
-	return n, err
+	defer l.mu.Unlock()
+	if l.b.Len() == 0 {
+		// Return 0, nil (not io.EOF) so the program's input reader keeps
+		// polling instead of shutting down on first empty read. tea would
+		// otherwise exit its reader goroutine at startup and lose every later
+		// keypress.
+		return 0, nil
+	}
+	return l.b.Read(p)
 }
 
 func (l *lockedBuffer) Write(p []byte) (int, error) {

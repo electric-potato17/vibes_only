@@ -16,12 +16,14 @@ offer, the CORE changes first — features never reach around a contract.
 ## The whole design on one screen
 
 ```
-behavioral units (three):   Client · Panels · App(pump)
+behavioral units:           Client · Panels · Screens(Menu/Shop) · App(pump)
 core contracts:             Panel{HandleKey, View} + optional Activatable
-mechanisms (App-internal):  Keyboard, pump, send-door
+                            Screen{HandleKey, View} — full scene, not a keyboard leaf
+mechanism (App-internal):   Keyboard, pump, send-door
 data (not behavior):        steps/jumps tables, leaf-meta table, layout tables
 pure functions:             controls, evfmt, animStrip, place(), mover fn, carddb
-state (exhaustive below):   world, events, cursor, keys{focus,zoomed}, sent[2]
+state (exhaustive below):   world, events, cursor, keys{focus,zoomed}, sent[2],
+                            mode, width, started, toast
 ```
 
 The Keyboard is App machinery, not a fourth unit: it holds two ints plus
@@ -113,6 +115,26 @@ Rules:
 Because `g` is passed through, there is no sync lifecycle: staleness is
 impossible by construction. Clamping and validation happen at read time.
 
+### `Screen` — a full scene, not a keyboard leaf
+
+`Menu` and `Shop` share Panel's two-method contract but are NOT keyboard
+leaves. They render the whole frame and own the input for entire modes
+(`menu`, `shop`); App routes to them via the `mode` switch, never through the
+Keyboard/focus/zoom topology.
+
+```go
+type Screen interface {
+    HandleKey(g *api.GameState, k string) *api.Action
+    View(g *api.GameState, w, h int) string
+}
+```
+
+Same shape as `Panel`, different role — the split is why Menu/Shop don't take a
+leaf + steps row, and why a keyboard leaf must satisfy `Panel`, not `Screen`.
+Constructors still return concrete `*Menu`/`*Shop` so App (and tests) can reach
+their `SetPresets`/`SetVisit`/`SetToast` loaders, which are NOT on the
+interface.
+
 ### `Activatable` — optional capability
 
 ```go
@@ -193,8 +215,9 @@ Owns: `Client`, `world`, `events`, `cursor`, `Keyboard`, mover function,
 layout tables, toast, lifecycle flags. Forbidden: panel internals, input
 routing, rendering panel content.
 
-Every server word lands in ONE message type — poll payloads and send
-acknowledgments alike — so the Update switch stays four cases:
+Every game-action and poll word lands in ONE message type — `serverDone` for
+poll payloads and send acknowledgments. The screens add their own load types
+(`menuLoadedMsg`, `shopLoadedMsg`, `shopActionResultMsg`).
 
 ```go
 type serverDone struct {
@@ -207,16 +230,21 @@ The door is per-player, so a bot request in flight never swallows a human
 keypress (or vice versa):
 
 ```go
-func (app *App) send(who int, a *api.Action) {
-    if app.sent[who] { return }         // that player's door is closed
+func (app *App) send(who int, a *api.Action) tea.Cmd {
+    if a == nil || app.sent[who] { return nil }  // that player's door is closed
     app.sent[who] = true
-    a.Player = who                      // identity stamped HERE, nowhere else
-    app.dispatch(func() tea.Msg {       // ONLY birthplace of network
-        _, err := app.client.Do(app.gameID, a)
+    a.Player = who                               // identity stamped HERE, nowhere else
+    return app.dispatch(func() tea.Msg {         // ONLY birthplace of network
+        _, err := app.client.Do(app.GameID, *a)
         return serverDone{err: err}
     })
 }
 ```
+
+`send` RETURNS the dispatch cmd and callers must return it into the tea loop —
+a discarded cmd means the action never reaches the server (the dead-send bug
+this contract fixed). Both call sites (mover branch in `serverDone`, KeyMsg
+default) return it.
 
 Doors reopen when any `serverDone` lands (first line of that handler). While
 closed, that player's further sends drop silently — the next decide retries,
@@ -232,7 +260,15 @@ type Mover func(g *api.GameState) (player int, a *api.Action)
 ```
 
 Pacing (not acting on every tick) is policy inside the mover — it may count
-polls if it wants a delay. The core stays clock-free.
+polls if it wants a delay. The core stays clock-free. Concrete movers today:
+
+- `HumanMover(every)` — human (P0) plays manually; bot (P1) acts every Nth
+  poll.
+- `BothSides()` — acts for `g.CurrentTurn` on every poll (spectate).
+- `RandomBot(every)` — paces like HumanMover, acts every Nth poll.
+
+They all route through `playListAction`, which plays up to `maxPlayPerTurn`
+(5) hand cards per turn and emits `end_turn` when the hand is empty.
 
 ## State budget (exhaustive)
 
@@ -425,12 +461,14 @@ row; no logic changes.
 func NewApp(client *api.Client, me int) *App {
     hand  := panel.NewHand(me)
     board := panel.NewBoard()
-    log   := panel.NewLog()
+    log   := panel.NewLog(...)
     info  := panel.NewInfo(panel.Lens(hand.FocusedCard))   // the one bridge
+    menu  := panel.NewMenu()
+    shop  := panel.NewShop()
 
     // Titles and help are composition data — one row per leaf, same order.
     meta := []LeafMeta{
-        {"🏰 BOARDS", boardHelp}, {"📜 LOG", logHelp},
+        {"🏰 BOARD", boardHelp}, {"📜 LOG", logHelp},
         {"💡 INFO", infoHelp},   {"🃏 HAND", handHelp},
     }
     app := &App{
@@ -438,90 +476,108 @@ func NewApp(client *api.Client, me int) *App {
         world:  nil,
         events: nil,
         cursor: 0,
-        mover:  RandomBot,                       // injected; LLM bot swaps here
+        mover:  HumanMover(3),                   // injected; LLM bot swaps here
+        menu:   menu, shop: shop,                // Screens, routed via mode switch
         layout: DefaultLayout,                   // tables
+        mode:   "menu",
     }
     app.keys = NewKeyboard([]Panel{board, log, info, hand}, meta, isActive)
     return app
 }
 ```
 
+`menu`/`shop` are `panel.Screen` fields. App routes input by `mode`: `"menu"`
+and `"shop"` reach the Screen directly, `"game"` reaches the Keyboard. `q`
+quits in menu/game; in shop it falls through to `panel/shop.go`'s handler
+(`exit_shop`), and `esc` there is the List's BackKey exit.
+
 Adding a panel = construct it, add a leaf + steps row + jumps entry (if it
 wants a shortcut) + meta row + layout row. Five declarative edits, zero logic
 changes. Deleting one compiles with a stub.
 
-## Update — four cases, one screenful
+## Update — the pump, in seven cases
+
+`serverDone` still carries poll payloads and send acknowledgments, but the two
+Screens get their own load messages, so the switch is seven cases (WindowSize,
+Tick, serverDone, menuLoadedMsg, shopLoadedMsg, shopActionResultMsg, KeyMsg).
+Shape:
 
 ```go
-func (app *App) Update(msg tea.Msg) tea.Cmd {
-    switch msg {
-
+func (app *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+    switch msg := msg.(type) {
     case tea.WindowSizeMsg:
         app.layout.Resize(msg.Width, msg.Height)
 
-    case tickMsg:
-        return tea.Batch(nextTick(), app.poll())  // poll = async fetch cmd
+    case TickMsg:
+        return app, tea.Batch(nextTick(), app.poll())
 
-    case serverDone:                              // EVERY server word lands here
-        app.sent = [2]bool{}                      // all doors reopen
-        if msg.err != nil && !suppressed(msg.err) {
-            app.toast(msg.err)
-        }
+    case serverDone:
+        app.sent = [2]bool{}                      // all doors reopen FIRST
+        if msg.err != nil && !suppressed(msg.err) { app.toast = msg.err.Error() }
         if msg.resp != nil {
-            app.merge(msg.resp)                   // the ONE state-mutating path
+            app.merge(msg.resp)
+            if app.world.Phase == "game_over" && app.mode == "game" && !app.spectate {
+                app.mode = "shop"                 // auto-transition: game → shop
+                return app, loadShop(app)
+            }
             if p, a := app.mover(app.world); a != nil {
-                app.send(p, a)                    // mover decides on fresh truth
+                return app, app.send(p, a)        // mover decides on fresh truth
             }
         }
+
+    case menuLoadedMsg:        // load presets into the Menu Screen
+        app.menu.(*panel.Menu).SetPresets(msg.presets, msg.err)
+    case shopLoadedMsg:       // load a merchant visit into the Shop Screen
+        app.shop.(*panel.Shop).SetVisit(msg.visit, msg.contacts, msg.coins, msg.collection, msg.err)
+    case shopActionResultMsg: // a shop buy/exit landed
+        app.shop.(*panel.Shop).SetVisit(...)
+        if msg.result != nil { app.shop.(*panel.Shop).SetToast(msg.result.Message) }
 
     case tea.KeyMsg:
         k := msg.String()
         switch {
-        case k == "q" || k == "ctrl+c":
-            return tea.Quit
+        case k == "ctrl+c":
+            return app, tea.Quit                 // the ONLY global quit
+        case k == "q" && (app.mode == "menu" || app.mode == "game"):
+            return app, tea.Quit                 // q scoped to menu/game
         case k == "," || k == ".":
-            app.scrub(k)                          // transport: App-owned cursor
-        case app.keys.Jump(k, app.world):         // `i` etc. — shortcut jumps
+            app.scrub(k)                         // transport: App-owned cursor
+        case app.keys.Jump(k, app.world):        // `i` etc. — shortcut jumps
         default:
-            if a := app.keys.HandleKey(app.world, k); a != nil {
-                app.send(app.me, a)               // fire-and-forget
+            var a *api.Action
+            switch app.mode {                    // route by mode
+            case "menu": a = app.menu.HandleKey(app.world, k)
+            case "shop": a = app.shop.HandleKey(app.world, k)
+            default:    a = app.keys.HandleKey(app.world, k)
+            }
+            if a != nil {
+                case menu selection: return app, app.startGameWithPreset(...)
+                case shop action:   return app, app.handleShopAction(a)
+                default:            return app, app.send(app.me, a)
             }
         }
     }
-    return nil
-}
-
-func (app *App) merge(r *api.ReplayResp) {
-    fresh := dedupe(r.Events[len(app.events):])   // prefix-stable log (fixed order below)
-    app.world = r.State                           // 1. swap world (atomic)
-    app.events = append(app.events, fresh...)     // 2. append
-    if app.cursor == len(app.events)-len(fresh) { // 3. cursor: was live → stay live
-        app.cursor = len(app.events)
-    }
-    if app.keys.Zoomed() && !app.keys.Active(app.keys.Focused(), app.world) {
-        app.keys.Unzoom()                         // 4. contract, not side effect
-    }
-    app.started = true
-}
-
-func (app *App) View() string {
-    g := app.world
-    return stack(
-        header(g, app.events),                    // chrome
-        app.layout.Place(map[Region]string{       // geometry from tables
-            Boards:  app.keys.Leaf(0).View(g, w, h),
-            Details: row(app.keys.Leaf(1).View(g, w, h),
-                         animStrip(app.events, app.cursor, fw, fh),
-                         app.keys.Leaf(2).View(g, w, h)),
-            Hand:    app.keys.Leaf(3).View(g, w, h),
-        }, app.keys),
-        joinHelp(app.keys.FocusedHelp(), "q quit  , . replay"),
-        app.errToast,
-    )
+    return app, nil
 }
 ```
 
-Read-through checks:
+Details elided for shape. The load-msg cases assert back to concrete
+`*panel.Menu`/`*panel.Shop` because the data-injection setters are NOT on the
+Screen interface. `send` and `merge` per Part 1. `q` reaches the Shop's exit
+handler in shop mode (no global quit there). Moving the mode on game-over is
+the one place App changes `mode` other than explicit actions.
+
+Read-through now:
+
+- What mutates state? `merge` (shared) and each panel's own `HandleKey`
+  (local). Nothing else — no render-path writes anywhere.
+- Who talks HTTP? `send` plus the screen-load cmds (`startGameWithPreset`,
+  `handleShopAction`, merchant/contact fetchers).
+- Who routes input? `mode` (menu/shop) then `keys` (game). Geometry? tables.
+- Human and mover are symmetric doors. Truth arrives via the next poll.
+- `q` quits only in menu/game; in shop it reaches the Shop's exit handler.
+- A frame is a pure function of `(world, events, cursor, keys, panel/screen
+  locals)`. Same inputs, same pixels — testable by snapshot.
 
 - What mutates state? `merge` (shared) and each panel's own `HandleKey`
   (local). Nothing else — no render-path writes anywhere.
@@ -557,7 +613,7 @@ No step required remembering what any other step did.
 ## Invariants (PR checklist)
 
 1. Only `send` touches the network; only key dispatch and the mover call it.
-2. `Update` has four cases. A fifth needs a contract amendment.
+2. `Update` has seven cases. A new one needs a contract amendment.
 3. Panel structs contain zero fields owned by another unit; zero snapshot refs.
 4. `merge` is the only writer of shared state, in the fixed order.
 5. Render path performs zero writes; a frame is a pure function.

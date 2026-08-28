@@ -2,75 +2,75 @@
 package panel
 
 import (
-	"sort"
-	"strings"
-
-	"github.com/charmbracelet/lipgloss"
 	"github.com/phil/cardgame/v2/tui/api"
+	"github.com/phil/cardgame/v2/tui/carddb"
 	"github.com/phil/cardgame/v2/tui/ui"
 )
 
 // MenuActionType is a sentinel action type for menu selections.
-// It never goes to the server — the App intercepts it.
 const MenuActionType = "menu_select_preset"
 
-// Menu is the startup preset selection panel.
+// presetItem wraps a PresetDeck as a ListItem.
+type presetItem struct {
+	api.PresetDeck
+}
+
+func (p presetItem) Header() string {
+	count := 0
+	for _, v := range p.Cards {
+		count += v
+	}
+	return p.Name + " · " + itoa(count) + " cards"
+}
+
+func (p presetItem) Content() string {
+	var parts []string
+	for _, k := range sortedKeys(p.Cards) {
+		parts = append(parts, carddb.Icon(k)+" "+carddb.Name(k)+"×"+itoa(p.Cards[k]))
+	}
+	return join(parts, "  ")
+}
+
+func (p presetItem) OnSelect() *api.Action {
+	return &api.Action{
+		Type: MenuActionType,
+		Payload: map[string]any{"preset_id": p.ID},
+	}
+}
+
+// Menu is the startup preset selection Screen using List.
 type Menu struct {
-	presets []api.PresetDeck
-	cursor  int
-	loaded  bool
-	err     string
+	list   *List
+	loaded bool
+	err    string
 }
 
-// NewMenu creates a menu panel. Presets are fetched async via a callback
-// the App provides after construction (wiring, not messaging).
+// compile-time check: Menu is a first-class Screen, not a keyboard leaf.
+var _ Screen = (*Menu)(nil)
+
+// NewMenu creates the menu screen.
 func NewMenu() *Menu {
-	return &Menu{}
+	return &Menu{list: NewList(nil)}
 }
 
-// SetPresets injects the preset list after async fetch completes.
 func (m *Menu) SetPresets(presets []api.PresetDeck, err string) {
-	m.presets = presets
+	items := make([]ListItem, len(presets))
+	for i := range presets {
+		items[i] = presetItem{presets[i]}
+	}
+	m.list.SetItems(items)
 	m.loaded = true
 	m.err = err
-	if m.cursor >= len(presets) {
-		m.cursor = len(presets) - 1
-	}
-	if m.cursor < 0 {
-		m.cursor = 0
-	}
 }
 
-// HandleKey navigates the list and emits a menu_select_preset action on Enter.
+// HandleKey delegates to the List.
 func (m *Menu) HandleKey(g *api.GameState, k string) *api.Action {
 	if !m.loaded {
 		return nil
 	}
-	switch k {
-	case "up", "k":
-		m.cursor--
-	case "down", "j":
-		m.cursor++
-	case "enter", " ":
-		if m.cursor >= 0 && m.cursor < len(m.presets) {
-			return &api.Action{
-				Type: MenuActionType,
-				Payload: map[string]any{
-					"preset_id": m.presets[m.cursor].ID,
-				},
-			}
-		}
-	}
-	if m.cursor < 0 {
-		m.cursor = 0
-	}
-	if m.cursor >= len(m.presets) {
-		m.cursor = len(m.presets) - 1
-	}
-	return nil
+	return m.list.HandleKey(k)
 }
 
-// View renders the preset list.
 func (m *Menu) View(g *api.GameState, w, h int) string {
 	if !m.loaded {
 		return center("loading presets…", w)
@@ -78,82 +78,19 @@ func (m *Menu) View(g *api.GameState, w, h int) string {
 	if m.err != "" {
 		return center("error: "+m.err, w)
 	}
-	if len(m.presets) == 0 {
+	if len(m.list.items) == 0 {
 		return center("no presets available", w)
 	}
 
-	var lines []string
-	for i, p := range m.presets {
-		prefix := "  "
-		style := ui.Dim
-		if i == m.cursor {
-			prefix = "▶ "
-			style = ui.FocusHead
-		}
-		name := style.Render(prefix + p.Name)
-		desc := ui.Dim.Render("  " + p.Description)
-		cards := ui.Dim.Render("  cards: " + formatCardMap(p.Cards))
-		lines = append(lines, name, desc, cards, "")
-	}
-	body := strings.Join(lines, "\n")
-	wrapped := ui.Wrap(body, w)
-	return strings.Join(wrapped, "\n")
-}
+	body := m.list.View(w, ui.FocusHead, ui.Dim)
 
-func formatCardMap(m map[string]int) string {
-	var parts []string
-	for _, k := range sortedKeys(m) {
-		parts = append(parts, k+"×"+itoa(m[k]))
+	// Scroll to keep cursor in view
+	lines := splitLines(body)
+	if h > 0 && len(lines) > h {
+		off := max(0, min(m.list.Sel()-h+1, len(lines)-h))
+		lines = lines[off : off+h]
+		body = join(lines, "\n")
 	}
-	return join(parts, ", ")
-}
 
-func itoa(i int) string {
-	if i == 0 {
-		return "0"
-	}
-	var buf []byte
-	for i > 0 {
-		buf = append([]byte{byte('0' + i%10)}, buf...)
-		i /= 10
-	}
-	return string(buf)
-}
-
-func join(ss []string, sep string) string {
-	if len(ss) == 0 {
-		return ""
-	}
-	if len(ss) == 1 {
-		return ss[0]
-	}
-	n := len(sep) * (len(ss) - 1)
-	for _, s := range ss {
-		n += len(s)
-	}
-	b := make([]byte, n)
-	bp := copy(b, ss[0])
-	for _, s := range ss[1:] {
-		bp += copy(b[bp:], sep)
-		bp += copy(b[bp:], s)
-	}
-	return string(b)
-}
-
-func center(s string, w int) string {
-	sw := lipgloss.Width(s)
-	if w <= sw {
-		return s
-	}
-	pad := (w - sw) / 2
-	return strings.Repeat(" ", pad) + s
-}
-
-func sortedKeys(m map[string]int) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
+	return body
 }
