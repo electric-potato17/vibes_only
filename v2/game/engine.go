@@ -267,7 +267,7 @@ func handlePlayHand(gs *GameState, ev Event) []Event {
 			boardIdx := len(gs.Player[ev.Player].Board) - 1
 			if gs.Player[ev.Player].Board[boardIdx].ID == card.ID {
 				discarded := gs.RemoveFromBoard(ev.Player, boardIdx)
-				gs.DiscardCard(discarded.Key)
+				gs.Discard = append(gs.Discard, discarded.Key)
 				anims = append(anims, Event{
 					Type:   "card_discarded",
 					CardID: discarded.ID,
@@ -330,8 +330,8 @@ func handleTurnEnd(gs *GameState, ev Event) []Event {
 	// Win check
 	for p := 0; p < 2; p++ {
 		if gs.Player[p].Score >= gs.config.ScoreThreshold {
-			gs.SetPhase(PhaseGameOver)
-			gs.SetWinner(p)
+			gs.Phase = PhaseGameOver
+			gs.Winner = p
 			anims = append(anims, Event{Type: "game_over", Player: p, Detail: "score threshold reached"})
 			return anims
 		}
@@ -340,8 +340,8 @@ func handleTurnEnd(gs *GameState, ev Event) []Event {
 	// Deck exhaustion
 	if gs.Deck.Remaining() == 0 && len(gs.Discard) == 0 {
 		winner := determineWinner(gs)
-		gs.SetPhase(PhaseGameOver)
-		gs.SetWinner(winner)
+		gs.Phase = PhaseGameOver
+		gs.Winner = winner
 		anims = append(anims, Event{Type: "deck_exhausted"})
 		anims = append(anims, Event{Type: "game_over", Player: winner, Detail: "deck exhausted"})
 		return anims
@@ -353,7 +353,7 @@ func handleTurnEnd(gs *GameState, ev Event) []Event {
 			gs.Player[p].Board[i].Duration--
 			if gs.Player[p].Board[i].Duration <= 0 {
 				card := gs.RemoveFromBoard(p, i)
-				gs.DiscardCard(card.Key)
+				gs.Discard = append(gs.Discard, card.Key)
 				anims = append(anims, Event{
 					Type:   "card_expired",
 					CardID: card.ID,
@@ -368,8 +368,8 @@ func handleTurnEnd(gs *GameState, ev Event) []Event {
 	anims = append(anims, TickGhosts(gs)...)
 
 	// Flip turn
-	gs.FlipTurn()
-	gs.IncrementTurn()
+	gs.CurrentTurn = 1 - gs.CurrentTurn
+	gs.Turn++
 
 	// Emit turn_start for new current player
 	turnStartEv := Event{Type: EventTurnStart, Player: gs.CurrentTurn, Payload: map[string]any{"turn": gs.Turn}}
@@ -424,7 +424,7 @@ func applyAction(gs *GameState, a *Action) ([]Event, []Event) {
 
 func executeAddScore(gs *GameState, a *Action) ([]Event, []Event) {
 	amt := PayloadInt(a.Payload, "amount", 0)
-	gs.AddScore(a.Player, amt)
+	gs.Player[a.Player].Score += amt
 	anims := []Event{{Type: "score_update", Player: a.Player, Detail: strconv.Itoa(gs.Player[a.Player].Score)}}
 	emitted := []Event{{Type: EventScoreGained, Player: a.Player, Payload: map[string]any{"amount": amt}}}
 	return anims, emitted
@@ -463,7 +463,7 @@ func executeAddScoreBoard(gs *GameState, a *Action) ([]Event, []Event) {
 	if boardCount == 0 {
 		return nil, nil
 	}
-	gs.AddScore(a.Player, boardCount)
+	gs.Player[a.Player].Score += boardCount
 	anims := []Event{{Type: "score_update", Player: a.Player, Detail: strconv.Itoa(gs.Player[a.Player].Score)}}
 	emitted := []Event{{Type: EventScoreGained, Player: a.Player, Payload: map[string]any{"amount": boardCount}}}
 	return anims, emitted
@@ -577,7 +577,7 @@ func executeStealScore(gs *GameState, a *Action) ([]Event, []Event) {
 		return nil, nil
 	}
 	gs.Player[opp].Score -= amt
-	gs.AddScore(a.Player, amt)
+	gs.Player[a.Player].Score += amt
 	anims := []Event{
 		{Type: "score_update", Player: opp, Detail: strconv.Itoa(gs.Player[opp].Score)},
 		{Type: "score_update", Player: a.Player, Detail: strconv.Itoa(gs.Player[a.Player].Score)},

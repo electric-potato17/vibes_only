@@ -23,8 +23,8 @@ type GameState struct {
 	Turn                    int          `json:"turn"`
 	CurrentTurn             int          `json:"current_turn"` // which player (0 or 1) can act
 	Player                  [2]SideState `json:"player"`
-	DeckRemaining           int          `json:"deck_remaining"`
 	DeckTotal               int          `json:"deck_total"`
+	DeckRemaining           int          `json:"deck_remaining"`
 	Deck                    *Deck        `json:"-"`
 	Discard                 []string     `json:"discard"` // card keys in discard pile
 	Ghosts                  []GhostEntry `json:"ghosts"`  // active ghost card effects
@@ -50,16 +50,6 @@ type SideState struct {
 }
 
 // ─── GameState CRUD Methods (the ONLY way to mutate state) ───
-
-// AddScore adds to a player's score.
-func (gs *GameState) AddScore(player int, amount int) {
-	gs.Player[player].Score += amount
-}
-
-// FlipTurn switches CurrentTurn to the other player.
-func (gs *GameState) FlipTurn() {
-	gs.CurrentTurn = 1 - gs.CurrentTurn
-}
 
 // PlayHand plays multiple cards from hand sequentially (left to right).
 // handIndices are the indices in the current hand to play.
@@ -111,7 +101,7 @@ func (gs *GameState) PlayHand(player int, handIndices []int, handOrder []string)
 
 	// Add to discard
 	for _, c := range played {
-		gs.DiscardCard(c.Key)
+		gs.Discard = append(gs.Discard, c.Key)
 	}
 
 	return played
@@ -130,7 +120,7 @@ func (gs *GameState) MoveHandToBoard(player, handIndex int) CardInstance {
 func (gs *GameState) DiscardHandCard(player, handIndex int) CardInstance {
 	card := gs.Player[player].Hand[handIndex]
 	gs.Player[player].Hand = append(gs.Player[player].Hand[:handIndex], gs.Player[player].Hand[handIndex+1:]...)
-	gs.DiscardCard(card.Key)
+	gs.Discard = append(gs.Discard, card.Key)
 	return card
 }
 
@@ -139,11 +129,6 @@ func (gs *GameState) RemoveFromBoard(player, boardIndex int) CardInstance {
 	card := gs.Player[player].Board[boardIndex]
 	gs.Player[player].Board = append(gs.Player[player].Board[:boardIndex], gs.Player[player].Board[boardIndex+1:]...)
 	return card
-}
-
-// DiscardCard adds a card key to the discard pile.
-func (gs *GameState) DiscardCard(key string) {
-	gs.Discard = append(gs.Discard, key)
 }
 
 // DrawCards draws n cards for a player. Returns number drawn.
@@ -189,22 +174,8 @@ func (gs *GameState) drawCard(playerIdx int) bool {
 		Color:    col,
 	}
 	gs.Player[playerIdx].Hand = append(gs.Player[playerIdx].Hand, card)
+	gs.DeckRemaining--
 	return true
-}
-
-// SetPhase sets the game phase.
-func (gs *GameState) SetPhase(phase Phase) {
-	gs.Phase = phase
-}
-
-// SetWinner sets the winner.
-func (gs *GameState) SetWinner(winner int) {
-	gs.Winner = winner
-}
-
-// IncrementTurn increments the turn counter.
-func (gs *GameState) IncrementTurn() {
-	gs.Turn++
 }
 
 // RebuildDeckFromDiscard reshuffles discard pile into deck.
@@ -298,8 +269,8 @@ func NewGameWithDeckConfig(deckKeys []string, seed int64, cfg GameConfig) *GameS
 	}
 
 	// Initialize deck counters
-	gs.DeckRemaining = gs.Deck.Remaining()
 	gs.DeckTotal = gs.Deck.Total()
+	gs.DeckRemaining = gs.Deck.Remaining()
 
 	return gs
 }
@@ -307,12 +278,12 @@ func NewGameWithDeckConfig(deckKeys []string, seed int64, cfg GameConfig) *GameS
 // Clone returns a deep copy of the game state.
 func (gs *GameState) Clone() *GameState {
 	c := &GameState{
-		Phase:         gs.Phase,
-		Turn:          gs.Turn,
-		CurrentTurn:   gs.CurrentTurn,
-		Deck:          gs.Deck.Clone(),
-		DeckRemaining: gs.Deck.Remaining(),
-		DeckTotal:     gs.Deck.Total(),
+		Phase:       gs.Phase,
+		Turn:        gs.Turn,
+		CurrentTurn: gs.CurrentTurn,
+		Deck:           gs.Deck.Clone(),
+		DeckTotal:      gs.Deck.Total(),
+		DeckRemaining:  gs.Deck.Remaining(),
 		Discard:       append([]string(nil), gs.Discard...),
 		Winner:        gs.Winner,
 		seed:          gs.seed,
