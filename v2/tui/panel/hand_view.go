@@ -59,6 +59,8 @@ func (h *Hand) HandleKey(g *api.GameState, k string) *api.Action {
 		}
 		h.Toggle(g, h.caret)
 	case "enter":
+		// Enter always sends play_hand — with selected cards it plays them,
+		// with none it passes. play_hand alone signals end of turn.
 		idx, order, ok := h.PlayPayload(g)
 		if !ok {
 			return nil
@@ -71,11 +73,6 @@ func (h *Hand) HandleKey(g *api.GameState, k string) *api.Action {
 				"hand_order":   order,
 			},
 		}
-	case "e":
-		if g == nil || g.Phase == "game_over" || g.CurrentTurn != h.me || len(h.sel) > 1 {
-			return nil
-		}
-		return &api.Action{Player: h.me, Type: "end_turn", Payload: map[string]any{}}
 	case "x":
 		h.SwapSel(g)
 	default:
@@ -97,7 +94,7 @@ func (h *Hand) View(g *api.GameState, w, hgt int) string {
 	h.sync(g)
 	hand := h.sortedHand()
 	if len(hand) == 0 {
-		return ui.Dim.Render("(empty — end turn to draw)")
+		return ui.Dim.Render("(empty — enter to pass)")
 	}
 
 	h.clampCaret(len(hand))

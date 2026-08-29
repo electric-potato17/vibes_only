@@ -225,8 +225,10 @@ func TestPlayPayloadGuards(t *testing.T) {
 
 	h, g = mk()
 	h.sel = map[string]bool{}
-	if _, _, ok := h.PlayPayload(g); ok {
-		t.Error("empty sel → not ok")
+	if idx, order, ok := h.PlayPayload(g); !ok {
+		t.Error("empty sel → not ok (pass must be allowed)")
+	} else if len(idx) != 0 || len(order) == 0 {
+		t.Errorf("empty sel pass → idx=%v order=%v", idx, order)
 	}
 
 	h, g = mk()
@@ -263,31 +265,38 @@ func TestEnterEmitsPlayAction(t *testing.T) {
 	}
 }
 
-func TestEndTurnAllowedWithZeroOrOneSelected(t *testing.T) {
+func TestEnterPassOrPlay(t *testing.T) {
 	g := handWorld("A", "B")
 	h := NewHand(0)
 
-	act := h.HandleKey(g, "e")
-	if act == nil || act.Type != "end_turn" {
-		t.Errorf("zero sel → %+v, want end_turn", act)
+	act := h.HandleKey(g, "enter")
+	if act == nil || act.Type != "play_hand" {
+		t.Fatalf("zero sel → %+v, want play_hand pass", act)
+	}
+	if idx := act.Payload["hand_indices"].([]int); len(idx) != 0 {
+		t.Errorf("zero sel pass indices = %v, want []", idx)
 	}
 
 	h.Toggle(g, 0)
-	act = h.HandleKey(g, "e")
-	if act == nil || act.Type != "end_turn" {
-		t.Errorf("one sel → %+v, want end_turn", act)
+	act = h.HandleKey(g, "enter")
+	if act == nil || act.Type != "play_hand" {
+		t.Errorf("one sel → %+v, want play_hand", act)
+	}
+	if idx := act.Payload["hand_indices"].([]int); len(idx) != 1 {
+		t.Errorf("one sel indices = %v, want [1]", idx)
 	}
 
+	// Two selected still plays (≤ maxHandPlay); no end_turn exists.
 	h.Toggle(g, 1)
-	if act := h.HandleKey(g, "e"); act != nil {
-		t.Errorf("two sel → %+v, want nil", act)
+	if act := h.HandleKey(g, "enter"); act == nil || act.Type != "play_hand" {
+		t.Errorf("two sel → %+v, want play_hand", act)
 	}
 }
 
-func TestEmptyHandNoOpsExceptEndTurn(t *testing.T) {
+func TestEmptyHandEnterPasses(t *testing.T) {
 	g := &api.GameState{Phase: "play", CurrentTurn: 0}
 	h := NewHand(0)
-	for _, k := range []string{"left", "h", "right", "l", " ", "space", "enter", "1"} {
+	for _, k := range []string{"left", "h", "right", "l", " ", "space", "1"} {
 		beforeSel := map[string]bool{}
 		for k, v := range h.sel {
 			beforeSel[k] = v
@@ -300,8 +309,14 @@ func TestEmptyHandNoOpsExceptEndTurn(t *testing.T) {
 			t.Errorf("%q on empty hand mutated state", k)
 		}
 	}
-	if act := h.HandleKey(g, "e"); act == nil || act.Type != "end_turn" {
-		t.Errorf("e on empty hand = %+v, want end_turn", act)
+	// enter on empty hand = pass (empty play_hand ends the turn).
+	act := h.HandleKey(g, "enter")
+	if act == nil || act.Type != "play_hand" {
+		t.Errorf("enter on empty hand = %+v, want play_hand pass", act)
+	}
+	// e no longer does anything (no separate end turn).
+	if act := h.HandleKey(g, "e"); act != nil {
+		t.Errorf("e on empty hand = %+v, want nil", act)
 	}
 }
 

@@ -747,9 +747,11 @@ func validatePlayHand(s *GameState, ev Event) error {
 		return ErrInvalidHandIndex
 	}
 	indicesRaw, ok := payload["hand_indices"].([]interface{})
-	if !ok || len(indicesRaw) == 0 {
+	if !ok {
 		return ErrInvalidHandIndex
 	}
+	// Empty play_hand is a valid pass — play_hand alone signals end of turn
+	// (3-input model: start / discard / play). No separate user end_turn.
 	if len(indicesRaw) > s.config.MaxPlayPerTurn {
 		return ErrTooManyCards
 	}

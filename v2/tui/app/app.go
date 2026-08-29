@@ -11,15 +11,27 @@ import (
 	"github.com/phil/cardgame/v2/tui/ui"
 )
 
-// serverDone is the single message type carrying ANY server result — poll
-// payloads and send acknowledgments alike. This keeps Update at four cases.
-type serverDone struct {
+// pollDone carries a periodic state refresh. Polls only run when it is NOT
+// our turn: on our turn the server state cannot change except through our
+// own actions, which come back as acks — so we wait instead of polling.
+// Polls never reopen send doors (an action is posted at most once).
+type pollDone struct {
+	resp *api.ReplayResp
+	err  error
+}
+
+// sendDone acknowledges one action posted for a player. It reopens that
+// player's door only — the single ack for a single send keeps "play events
+// 1x" hard: a poll or another player's ack can never double-fire this one.
+type sendDone struct {
+	who  int
 	resp *api.ReplayResp
 	err  error
 }
 
 // Mover is the injected opponent policy. It receives the CURRENT world and
-// decides an action for its player (or nil). Pacing is inside the mover.
+// decides an action for its player (or nil). The door guarantees at most one
+// in-flight action per player, so a mover cannot double-fire.
 type Mover func(g *api.GameState) (player int, a *api.Action)
 
 // App is the composition root. It owns all shared state and the pump. Panel
@@ -28,7 +40,7 @@ type App struct {
 	client   *api.Client
 	GameID   string
 	DeckID   string // player's deck ID for shop/merchant
-	me, bot  int
+	me       int
 	world    *api.GameState
 	events   []api.Event
 	cursor   int
@@ -46,6 +58,8 @@ type App struct {
 	started  bool
 	startErr error
 	toast    string
+	lastTurn int       // last merged CurrentTurn (bot-pace arming)
+	nextAct  time.Time // next auto-move time (bot-pace beat)
 }
 
 // NewApp constructs the full wiring per CONTRACT Part 3.
@@ -61,15 +75,15 @@ func NewApp(client *api.Client, me int) *App {
 		{Title: "🏰 BOARDS", Help: "←→ card  ↑↓ switch  tab zoom  q quit"},
 		{Title: "📜 LOG", Help: "↑↓ scroll  tab zoom  q quit"},
 		{Title: "💡 INFO", Help: "↑↓ scroll  tab zoom  q quit"},
-		{Title: "🃏 HAND", Help: "←→/1-9 nav  space toggle  enter play  e end  x swap  q quit"},
+		{Title: "🃏 HAND", Help: "←→/1-9 nav  space toggle  enter play/pass  x swap  q quit"},
 	}
 
 	app := &App{
-		client:  client,
-		GameID:  "",
-		me:      me,
-		bot:      1 - me,
-		mover:    HumanMover(3), // human plays, bot acts every 3 polls
+		client:   client,
+		GameID:   "",
+		me:       me,
+		mover:    HumanMover(), // human plays; bot acts immediately on its turn
+		lastTurn: -1,
 		layout:   &Layout{},
 		hand:     hand,
 		info:     info,
@@ -117,16 +131,7 @@ func (app *App) Init() tea.Cmd {
 		)
 	}
 	if app.mode == "shop" {
-		return tea.Batch(
-			func() tea.Msg {
-				visit, err := app.client.GetMerchant(app.DeckID)
-				contacts, _ := app.client.GetContacts(app.DeckID)
-				coins, _ := app.client.GetCoins(app.DeckID)
-				collection, _ := app.client.GetCollection(app.DeckID)
-				return shopLoadedMsg{visit: visit, contacts: contacts, coins: coins, collection: collection, err: err}
-			},
-			nextTick(),
-		)
+		return tea.Batch(app.loadShop(), nextTick())
 	}
 	return tea.Batch(
 		func() tea.Msg {
@@ -137,13 +142,13 @@ func (app *App) Init() tea.Cmd {
 			} else {
 				gameID, deckIDs, err := app.client.Quickstart()
 				if err != nil {
-					return serverDone{err: err}
+					return pollDone{err: err}
 				}
 				app.GameID = gameID
 				app.DeckID = deckIDs[0] // human player is player 0
 				resp, err = app.client.State(app.GameID)
 			}
-			return serverDone{resp: resp, err: err}
+			return pollDone{resp: resp, err: err}
 		},
 		nextTick(),
 	)
@@ -162,7 +167,7 @@ type shopLoadedMsg struct {
 	err        error
 }
 
-// Update is the four-case pump. NO other message types.
+// Update is the pump. NO other message types.
 func (app *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -170,31 +175,14 @@ func (app *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		app.width = msg.Width
 
 	case TickMsg:
-		return app, tea.Batch(nextTick(), app.poll())
+		return app, tea.Batch(nextTick(), app.poll(), app.pacedAct())
 
-	case serverDone:
-		app.sent = [2]bool{} // doors reopen FIRST
-		if msg.err != nil && !suppressed(msg.err) {
-			app.toast = msg.err.Error()
-		}
-		if msg.resp != nil {
-			app.merge(msg.resp)
-			if p, a := app.mover(app.world); a != nil {
-				return app, app.send(p, a)
-			} else {
-			}
-			// Check for game over - transition to shop (but not in spectator mode)
-			if app.world != nil && app.world.Phase == "game_over" && app.DeckID != "" && app.mode == "game" && !app.spectate {
-				app.mode = "shop"
-				return app, func() tea.Msg {
-					visit, err := app.client.GetMerchant(app.DeckID)
-					contacts, _ := app.client.GetContacts(app.DeckID)
-					coins, _ := app.client.GetCoins(app.DeckID)
-					collection, _ := app.client.GetCollection(app.DeckID)
-					return shopLoadedMsg{visit: visit, contacts: contacts, coins: coins, collection: collection, err: err}
-				}
-		}
-	}
+	case pollDone:
+		return app, app.refresh(msg.resp, msg.err)
+
+	case sendDone:
+		app.sent[msg.who] = false // reopen only this player's door
+		return app, app.refresh(msg.resp, msg.err)
 
 	case menuLoadedMsg:
 		m := app.menu.(*panel.Menu)
@@ -269,26 +257,88 @@ func (app *App) send(who int, a *api.Action) tea.Cmd {
 	}
 	app.sent[who] = true
 	a.Player = who
-	return app.dispatch(func() tea.Msg {
-		_, err := app.client.Do(app.GameID, *a)
-		return serverDone{err: err}
-	})
+	return func() tea.Msg {
+		resp, err := app.client.Do(app.GameID, *a)
+		return sendDone{who: who, resp: resp, err: err}
+	}
 }
 
-
-func (app *App) dispatch(cmd func() tea.Msg) tea.Cmd {
-	return cmd
-}
-
-// poll fetches the latest state + events. No game yet (menu/shop) → nothing
-// to poll; the GameID is empty and the /games//state path would 404.
-func (app *App) poll() tea.Cmd {
-	if !app.started || app.GameID == "" {
+// refresh applies one server payload — a poll (not our turn) or an action
+// ack (our turn). We TRUST the server wholly: world and event log are
+// replaced from the payload, then the world is reacted to (shop transition,
+// bot-beat arm). No reconciliation, no caching.
+func (app *App) refresh(r *api.ReplayResp, err error) tea.Cmd {
+	if err != nil && !suppressed(err) {
+		app.toast = err.Error()
+	}
+	if r == nil {
 		return nil
 	}
+	app.merge(r)
+	app.armBot()
+	if app.world.Phase == "game_over" && app.DeckID != "" && app.mode == "game" && !app.spectate {
+		app.mode = "shop"
+		return app.loadShop()
+	}
+	return nil
+}
+
+// botPace is the beat for auto-played sides (local bot, spectate, random).
+// Auto moves fire from pacedAct on tick cadence, so games flow evenly
+// instead of resolving in a stampede of back-to-back acks.
+const botPace = 250 * time.Millisecond
+
+// armBot starts a pacing beat whenever the turn changes. The beat fires on
+// the next tick via pacedAct; while the turn is stable the beat only re-arms
+// per action, keeping auto moves ~botPace apart.
+func (app *App) armBot() {
+	if app.world == nil || isGameOver(app.world) {
+		return
+	}
+	if app.world.CurrentTurn != app.lastTurn {
+		app.lastTurn = app.world.CurrentTurn
+		app.nextAct = time.Now().Add(botPace)
+	}
+}
+
+// pacedAct runs one auto action per pacing beat. The door still guards
+// double-fire (play events 1x); pacing only shapes WHEN auto moves happen.
+func (app *App) pacedAct() tea.Cmd {
+	if !app.started || app.mode != "game" || app.world == nil || isGameOver(app.world) {
+		return nil
+	}
+	if time.Now().Before(app.nextAct) {
+		return nil
+	}
+	p, a := app.mover(app.world)
+	app.nextAct = time.Now().Add(botPace)
+	if a == nil {
+		return nil
+	}
+	return app.send(p, a)
+}
+
+// poll fetches the latest state — but only when it is NOT our turn (or in
+// spectate, or before the first merge). On our turn the server state cannot
+// change except through our own actions, and those come back as acks, so
+// polling would be noise and could reopen doors early.
+func (app *App) poll() tea.Cmd {
+	if !app.started || app.GameID == "" || app.mode != "game" {
+		return nil
+	}
+	if app.spectate {
+		return app.fetchState()
+	}
+	if app.world != nil && app.world.CurrentTurn == app.me && app.world.Phase != "game_over" {
+		return nil // our turn — wait for our ack instead of polling
+	}
+	return app.fetchState()
+}
+
+func (app *App) fetchState() tea.Cmd {
 	return func() tea.Msg {
 		resp, err := app.client.State(app.GameID)
-		return serverDone{resp: resp, err: err}
+		return pollDone{resp: resp, err: err}
 	}
 }
 
@@ -318,12 +368,17 @@ func (app *App) renderBody(r Region, w, h int) string {
 	return ""
 }
 
-// merge applies the prefix-stable merge rule from CONTRACT Part 3.
+// merge trusts the server: world and the event log are replaced wholesale
+// with the payload (Dedupe collapses duplicate animation emits). The replay
+// cursor stays at the tail unless the user scrubbed back — then it clamps
+// into the fresh log instead of jumping.
 func (app *App) merge(r *api.ReplayResp) {
-	fresh := panel.Dedupe(r.Events[len(app.events):])
+	wasAtEnd := app.cursor >= len(app.events)
 	app.world = r.State
-	app.events = append(app.events, fresh...)
-	if app.cursor == len(app.events)-len(fresh) {
+	app.events = panel.Dedupe(r.Events)
+	if wasAtEnd {
+		app.cursor = len(app.events)
+	} else if app.cursor > len(app.events) {
 		app.cursor = len(app.events)
 	}
 	if app.keys.InFocus() && !app.keys.Active(app.keys.FocusedLeaf(), app.world) {
@@ -347,18 +402,29 @@ func (app *App) scrub(k string) {
 	}
 }
 
+// loadShop fetches the merchant + deck economy for the shop screen.
+func (app *App) loadShop() tea.Cmd {
+	return func() tea.Msg {
+		visit, err := app.client.GetMerchant(app.DeckID)
+		contacts, _ := app.client.GetContacts(app.DeckID)
+		coins, _ := app.client.GetCoins(app.DeckID)
+		collection, _ := app.client.GetCollection(app.DeckID)
+		return shopLoadedMsg{visit: visit, contacts: contacts, coins: coins, collection: collection, err: err}
+	}
+}
+
 // startGameWithPreset creates a new game using the selected preset.
 func (app *App) startGameWithPreset(presetID string) tea.Cmd {
 	return func() tea.Msg {
 		gameID, deckIDs, err := app.client.QuickstartWithPreset(presetID)
 		if err != nil {
-			return serverDone{err: err}
+			return pollDone{err: err}
 		}
 		app.GameID = gameID
 		app.DeckID = deckIDs[0] // human player is player 0
 		app.mode = "game"
 		resp, err := app.client.State(app.GameID)
-		return serverDone{resp: resp, err: err}
+		return pollDone{resp: resp, err: err}
 	}
 }
 
@@ -477,11 +543,9 @@ func isGameOver(g *api.GameState) bool {
 	return g != nil && g.Phase == "game_over"
 }
 
-// HumanMover only acts for the bot (player 1). Human (player 0) plays manually.
-// Bot acts immediately on its turn.
-func HumanMover(every int) Mover {
-	// every is ignored - bot acts immediately on its turn
-	_ = every
+// HumanMover only acts for the bot (player 1). Human (player 0) plays
+// manually. Bot acts immediately on its turn.
+func HumanMover() Mover {
 	return func(g *api.GameState) (int, *api.Action) {
 		if isGameOver(g) {
 			return -1, nil
@@ -499,11 +563,9 @@ func HumanMover(every int) Mover {
 	}
 }
 
-// RandomBot returns a Mover that plays ONE hand card for the player whose
-// turn it is; ends turn on empty hand. Acts immediately on its turn.
-func RandomBot(every int) Mover {
-	// every is ignored - acts immediately on its turn
-	_ = every
+// RandomBot returns a Mover that plays for whoever's turn it is, ending turn
+// on empty hand. Acts immediately on its turn.
+func RandomBot() Mover {
 	return func(g *api.GameState) (int, *api.Action) {
 		if isGameOver(g) {
 			return -1, nil
@@ -512,7 +574,6 @@ func RandomBot(every int) Mover {
 		if p < 0 || p >= len(g.Player) {
 			return -1, nil
 		}
-		// Play first card (not random; deterministic for testing)
 		return p, playListAction(g, p)
 	}
 }
@@ -544,12 +605,10 @@ func cardIDs(cards []api.Card) []string {
 const maxPlayPerTurn = 5
 
 // playListAction builds a play_hand action that empties the whole hand up to
-// maxPlayPerTurn cards, in hand order. Returns end_turn when the hand is empty.
+// maxPlayPerTurn cards, in hand order. Empty hand → empty play_hand = pass
+// (play_hand alone signals end of turn; there is no separate end_turn).
 func playListAction(g *api.GameState, p int) *api.Action {
 	hand := g.Player[p].Hand
-	if len(hand) == 0 {
-		return &api.Action{Type: "end_turn", Payload: map[string]any{}}
-	}
 	n := len(hand)
 	if n > maxPlayPerTurn {
 		n = maxPlayPerTurn

@@ -131,7 +131,7 @@ func (h *Hand) PlayPayload(g *api.GameState) (indices []int, order []string, ok 
 	h.sync(g)
 	hand := h.sortedHand()
 	live := h.selectedIndices(g)
-	if g == nil || len(live) < 1 || len(live) > maxHandPlay {
+	if g == nil || len(live) > maxHandPlay {
 		return nil, nil, false
 	}
 	if g.Phase == "game_over" || g.CurrentTurn != h.me {

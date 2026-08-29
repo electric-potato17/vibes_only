@@ -33,7 +33,7 @@ func TestShiftVsCaretModes(t *testing.T) {
 	}
 
 	h2 := NewHand(0)
-	h2.Toggle(g, 0) // select A
+	h2.Toggle(g, 0)      // select A
 	h2.HandleKey(g, ">") // shift right with new key
 	hand := h2.sortedHand()
 	order := make([]string, len(hand))
@@ -75,7 +75,7 @@ func TestShiftVsCaretModes(t *testing.T) {
 	if !reflect.DeepEqual(order, []string{"A", "C", "B"}) {
 		t.Errorf("shift left order = %v, want [A C B]", order)
 	}
-	}
+}
 
 func TestEnterEmits(t *testing.T) {
 	g := handWorld("A", "B", "C")
@@ -137,22 +137,26 @@ func TestDigitSelect(t *testing.T) {
 func TestEndTurnEmit(t *testing.T) {
 	g := handWorld("A", "B", "C")
 	h := NewHand(0)
-	act := h.HandleKey(g, "e")
-	if act == nil || act.Type != "end_turn" {
-		t.Fatalf("e with clean selection = %+v, want end_turn", act)
+	act := h.HandleKey(g, "enter")
+	if act == nil || act.Type != "play_hand" {
+		t.Fatalf("enter with clean selection = %+v, want play_hand pass", act)
+	}
+	if idx := act.Payload["hand_indices"].([]int); len(idx) != 0 {
+		t.Errorf("pass indices = %v, want []", idx)
 	}
 
 	h.Toggle(g, 0)
 	h.Toggle(g, 1)
-	if act := h.HandleKey(g, "e"); act != nil {
-		t.Errorf("e with two selected emitted %+v, want nil", act)
+	act = h.HandleKey(g, "enter")
+	if act == nil || act.Type != "play_hand" {
+		t.Errorf("enter with two selected = %+v, want play_hand", act)
 	}
 }
 
 func TestEmptyHandNoOps(t *testing.T) {
 	g := &api.GameState{Phase: "play", CurrentTurn: 0}
 	h := NewHand(0)
-	for _, k := range []string{"left", "h", "right", "l", " ", "space", "enter", "1"} {
+	for _, k := range []string{"left", "h", "right", "l", " ", "space", "1"} {
 		before := *h
 		if act := h.HandleKey(g, k); act != nil {
 			t.Errorf("%q on empty hand emitted %+v", k, act)
@@ -162,12 +166,16 @@ func TestEmptyHandNoOps(t *testing.T) {
 		}
 	}
 	out := ansi.Strip(h.View(g, 40, 4))
-	if !strings.Contains(out, "(empty — end turn to draw)") {
+	if !strings.Contains(out, "(empty — enter to pass)") {
 		t.Errorf("empty-hand view = %q, want hint", out)
 	}
-	// e passes through to the guard and emits end_turn on my turn.
-	if act := h.HandleKey(g, "e"); act == nil || act.Type != "end_turn" {
-		t.Errorf("e on empty hand = %+v, want end_turn", act)
+	// enter passes via empty play_hand on my turn.
+	if act := h.HandleKey(g, "enter"); act == nil || act.Type != "play_hand" {
+		t.Errorf("enter on empty hand = %+v, want play_hand pass", act)
+	}
+	// e does nothing now (no separate end turn).
+	if act := h.HandleKey(g, "e"); act != nil {
+		t.Errorf("e on empty hand = %+v, want nil", act)
 	}
 }
 
