@@ -545,10 +545,12 @@ func (s *Server) handlePostAction(w http.ResponseWriter, r *http.Request) {
 	switch eventType {
 	case game.EventPlayHand:
 		indicesRaw, ok := body.Payload["hand_indices"].([]interface{})
-		if !ok || len(indicesRaw) == 0 {
+		if !ok {
 			writeError(w, http.StatusBadRequest, "missing or invalid hand_indices")
 			return
 		}
+		// Empty hand_indices is a VALID pass — play_hand alone signals end of
+		// turn (3-input model). Engine validatePlayHand already allows it.
 		if len(indicesRaw) > 5 {
 			writeError(w, http.StatusBadRequest, "too many cards selected (max 5)")
 			return

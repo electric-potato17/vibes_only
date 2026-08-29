@@ -342,38 +342,36 @@ One table instead of two drifting switches. Pure.
 
 ## Animation + the replay cursor
 
-No floater queue, no aging timer, no timestamps. Event age = distance behind
-the cursor:
-
-```go
-animStrip(events []api.Event, cursor, w, h int) string
-// age of events[i] = cursor - i; window = the N events behind cursor
-```
-
-The cursor is one int with one job per mode, encoded by arithmetic alone:
+Two strips, one cursor, one job per mode:
 
 ```
-cursor == len(events)   → playing (live): merge advances it
-cursor <  len(events)   → scrubbing: player holds it
+cursor == len(events)   → playing (live): time-based FLOAT
+cursor <  len(events)   → scrubbing: deterministic LADDER
 ```
 
-Merge rule (evaluated after appending):
+The cursor is one int: merge keeps it at the tail while live; the player
+holds it behind the tail while scrubbing. Transport keys `,` (back) / `.`
+(forward) are ROOT globals — they call `app.scrub(±1)` before any routing,
+because the cursor is App-owned state; the keyboard never touches it.
 
-```go
-if app.cursor == len(app.events)-len(fresh) {  // was live → stay live
-    app.cursor = len(app.events)
-}                                              // else player is scrubbing; hands off
-```
+### Live float (`panel.Anim`)
 
-Transport keys `,` (back) / `.` (forward) are ROOT globals: they call
-`app.scrub(±1)` before any routing, because the cursor is App-owned state —
-the keyboard never touches it. Scrub moves the cursor one event, clamped;
-the strip re-renders each event with fresh animation ages — re-watch the
-last plays one by one. Turn-granularity jumps (skip to previous `turn_end`)
-are a future extension of the same cursor.
+Live play is a real float, not a row swap: each fresh event gets a birth time
+(`Anim.Tail` staggers multi-event batches — a `play_hand` ack of play + draw
++ discard enters one event at a time), and `Anim.Strip(events, cursor, w, h,
+now)` maps age → row so text is born on the bottom row, rises, fades, and
+exits at the top after `FloatLife` (~2.5s). Side tags (`🧑`/`🤖`) in evfmt
+mark whose event floats — opponent plays are visibly their own. The float is
+the only time-bearing code in the panel layer.
 
-Bonus property: frames are deterministic — no wall clock in the render path,
-so the uitest harness can snapshot-test animations exactly.
+### Scrub ladder (`AnimStrip`)
+
+Scrubbing has no clock: re-watch is deterministic, so the uitest harness can
+snapshot-test it exactly. Event age = distance behind the cursor (the newest
+pre-cursor event is age 0 on the bottom row, fading upward); `Anim.Strip`
+falls back to this ladder whenever `cursor < len(events)`, padded with dots
+to the box height. Same `(events, cursor)` → identical bytes, no `time.Now`
+in this path.
 
 Boundary note: scrubbing re-plays event ANIMATIONS over the current world.
 It does not rewind the board. World time-travel (watch the board as of 10
@@ -389,9 +387,13 @@ rightly carries the game's real interaction semantics.
 
 | | |
 |---|---|
-| Owns | `sel []string` (card IDs), caret index, `lastSelID`, `perm []int` |
-| Emits | `play_hand` (indices + full `hand_order` derived from current world at emit time), `end_turn` |
-| Exposes | `FocusedCard(g) *api.Card` — the card `lastSelID` pins, else the caret's card (root wires this as Info's lens) |
+| Owns | `sel map[string]bool` (card IDs), caret index, local `cards` copy with DisplayOrder |
+| Emits | `play_hand` (indices + full `hand_order` derived from current world at emit time); empty indices = pass, play_hand alone ends the turn |
+| Exposes | `FocusedCard(g) *api.Card` — the first selected card, else nil (root wires this as Info's lens) |
+
+Selection is per-turn intent: `sync` clears `sel` whenever the hand changes
+(played / drawn out / opponent effects), so stale IDs can't silently eat the
+5-slot cap across turns.
 | Notes | h/l shifts a single selected card WITHOUT chasing the caret; x swaps two. There is no `reordered` flag: every play carries the full order. |
 
 Why selection is card IDs: hand positions shift on every draw and play; IDs

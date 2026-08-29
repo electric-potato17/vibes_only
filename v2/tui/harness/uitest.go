@@ -154,10 +154,15 @@ func NewDriver(m tea.Model, w, h int) *Driver {
 	return d
 }
 
-// Keys sends keypresses (see keyBytes for names).
+// Keys sends keypresses one at a time with a short gap between them (see
+// keyBytes for names). A single burst write of plain characters (e.g. "12\r")
+// is parsed by bubbletea's input reader as ONE multi-rune KeyMsg, so "1" and
+// "2" would coalesce and every digit key would silently no-op. Per-key writes
+// keep each keypress its own message.
 func (d *Driver) Keys(keys ...string) {
 	for _, k := range keys {
-		d.in.Write([]byte(keyBytes(k)))
+		d.in.Write([]byte(keyBytes(k))) //nolint:errcheck
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

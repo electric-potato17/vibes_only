@@ -119,12 +119,16 @@ func (l *Layout) middleRow(render BodyRenderer, focus int) string {
 		if fw < 20 {
 			fw = 20
 		}
-		mid = chromeBox("✦ FLOATING TEXT", false, render(Floaters, fw, 6), fw, 6)
+		mid = chromeBox("✦ FLOATING TEXT", false, render(Floaters, fw, floatRows), fw, floatRows)
 	} else {
-		mid = bareFloaters(render(Floaters, cap, 6), cap)
+		mid = bareFloaters(render(Floaters, cap, floatRows), cap)
 	}
 	return flexRow(logBox, mid, infoBox)
 }
+
+// floatRows is the FLOATING TEXT box height — matches panel.floatHeight so
+// the float strip fills the box exactly.
+const floatRows = 8
 
 // bareFloaters emits the floater head plus rows unboxed, truncated to cap.
 func bareFloaters(stripLines string, cap int) string {

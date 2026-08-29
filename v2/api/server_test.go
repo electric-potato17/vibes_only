@@ -135,6 +135,43 @@ func TestFullGameFlow(t *testing.T) {
 	t.Logf("final state: turn=%d phase=%s score=%d winner=%d", state.Turn, state.Phase, state.Player[0].Score, state.Winner)
 }
 
+func TestEmptyPlayHandPass(t *testing.T) {
+	st := store.NewMemoryStore()
+	srv := NewServer(st)
+
+	d1 := createDeck(t, srv, createPlayer(t, srv, "passer", "pass"), "Deck")
+	d2 := createDeck(t, srv, createPlayer(t, srv, "other", "pass"), "Deck 2")
+	addCardsToDeck(t, srv, d1, map[string]int{"farmer": 10, "knight": 10})
+	addCardsToDeck(t, srv, d2, map[string]int{"farmer": 10, "knight": 10})
+	gid := createGameWithDecks(t, srv, d1, d2)
+
+	start := getState(t, srv, gid)
+	if start.Turn != 1 || start.CurrentTurn != 0 {
+		t.Fatalf("want turn 1 P0, got turn=%d ct=%d", start.Turn, start.CurrentTurn)
+	}
+
+	// Empty hand_indices is a VALID pass (3-input model: play_hand alone ends
+	// the turn). The API shim used to reject len==0 ("missing or invalid
+	// hand_indices"), which blocked every pass and made the game unplayable —
+	// the TUI pass key could never flip to the bot. The key itself must be
+	// present (empty array = pass) to match engine validation.
+	postAction(t, srv, gid, 0, "play_hand", map[string]interface{}{
+		"hand_indices": []interface{}{},
+	})
+
+	after := getState(t, srv, gid)
+	if after.Turn != 2 {
+		t.Errorf("pass did not advance turn: got %d, want 2", after.Turn)
+	}
+	if after.CurrentTurn != 1 {
+		t.Errorf("pass did not flip to bot: got %d, want 1", after.CurrentTurn)
+	}
+	// No cards should have left our hand (it was a pass, not a play).
+	if len(after.Player[0].Hand) != len(start.Player[0].Hand) {
+		t.Errorf("hand changed on pass: %d → %d", len(start.Player[0].Hand), len(after.Player[0].Hand))
+	}
+}
+
 func TestReplayEndpoint(t *testing.T) {
 	st := store.NewMemoryStore()
 	srv := NewServer(st)

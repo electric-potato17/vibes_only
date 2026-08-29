@@ -92,6 +92,116 @@ func TestHarnessScript(t *testing.T) {
 	}
 }
 
+// TestPlayLoopOpponentVisibleSelectionSurvives is the end-to-end proof for the
+// play-loop bugs: opponent moves must actually float in the animation strip
+// (side-tagged 🤖), turns must keep flowing, and after several turns the hand
+// must still accept selections (the stale-selection lockout that silently
+// refused picks by turn 3).
+func TestPlayLoopOpponentVisibleSelectionSurvives(t *testing.T) {
+	ts := httptest.NewServer(api.NewServer(store.NewMemoryStore()))
+	defer ts.Close()
+
+	client := tuiapi.NewClient(ts.URL)
+	a := app.NewApp(client, 0)
+	d := harness.NewDriver(a, 100, 30)
+	defer d.Kill()
+
+	// Start a game from the preset menu.
+	if ok, s := d.Wait("▶", 8*time.Second); !ok {
+		t.Fatalf("no menu preset within 8s; screen:\n%s", s)
+	}
+	d.Keys("enter")
+	if ok, s := d.Wait("YOUR TURN", 8*time.Second); !ok {
+		t.Fatalf("no YOUR TURN; screen:\n%s", s)
+	}
+
+	// Navigate to the hand leaf (board → log → hand), then PASS to end turn 1.
+	d.Keys("down", "down", "enter")
+	if ok, s := d.Wait("BOT'S TURN", 8*time.Second); !ok {
+		t.Fatalf("turn 1 pass did not flip to bot; screen:\n%s", s)
+	}
+
+	// Opponent plays must float with their side tag — the visible-animations fix.
+	if ok, s := d.Wait("🤖", 10*time.Second); !ok {
+		t.Fatalf("no opponent (🤖) float within 10s; screen:\n%s", s)
+	}
+	if !strings.Contains(d.Screen(), "FLOATING TEXT") {
+		t.Errorf("FLOATING TEXT panel missing: %s", d.Screen())
+	}
+
+	// Back on our turn: pass again (turn 2) so the lockout turn (3) is reached
+	// on a fresh hand, then verify selection still works there.
+	if ok, s := d.Wait("YOUR TURN", 10*time.Second); !ok {
+		t.Fatalf("bot never finished its turn; screen:\n%s", s)
+	}
+	d.Keys("enter") // pass turn 2
+	if ok, s := d.Wait("BOT'S TURN", 8*time.Second); !ok {
+		t.Fatalf("turn 2 pass did not flip; screen:\n%s", s)
+	}
+	if ok, s := d.Wait("YOUR TURN", 10*time.Second); !ok {
+		t.Fatalf("no turn 3; screen:\n%s", s)
+	}
+
+	// Turn 3 (header turn 5): actually select two cards and play them. Before
+	// the fix the stale-selection cap silently refused every pick, so enter
+	// would just pass — no card_played for P0 on the server. Digits select
+	// directly (no focus mode needed).
+	d.Keys("1", "2", "enter")
+
+	// The play → bot reply happens inside ~250ms (botPace), so the P0 float
+	// and log line flash by and a screen-wait can miss them. Instead assert
+	// server-side: poll the event log until BOTH players have card_played —
+	// P0's proves selection survived into turn 5 (no lockout), P1's proves
+	// opponent moves really registered (visible-floats source).
+	deadline := time.Now().Add(12 * time.Second)
+	for time.Now().Before(deadline) {
+		resp, err := client.State(a.GameID)
+		if err == nil && resp != nil && resp.State != nil {
+			var p0Played, p1Played bool
+			for _, ev := range resp.Events {
+				if ev.Type == "card_played" || ev.Type == "played" {
+					if ev.Player == 0 {
+						p0Played = true
+					}
+					if ev.Player == 1 {
+						p1Played = true
+					}
+				}
+			}
+			if p0Played && p1Played {
+				break
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	resp, err := client.State(a.GameID)
+	if err != nil {
+		t.Fatalf("final state fetch failed: %v", err)
+	}
+	var p0Played, p1Played bool
+	for _, ev := range resp.Events {
+		if ev.Type == "card_played" || ev.Type == "played" {
+			if ev.Player == 0 {
+				p0Played = true
+			}
+			if ev.Player == 1 {
+				p1Played = true
+			}
+		}
+	}
+	if !p0Played {
+		t.Fatalf("no P0 card_played in server log — selection lockout? events:\n%v\nscreen:\n%s", resp.Events, d.Screen())
+	}
+	if !p1Played {
+		t.Errorf("no P1 card_played in server log — opponent moves not registered:\n%v", resp.Events)
+	}
+
+	// And the game keeps flowing to our next turn.
+	if ok, s := d.Wait("YOUR TURN", 12*time.Second); !ok {
+		t.Fatalf("no next turn after playing; screen:\n%s", s)
+	}
+}
+
 // TestReplayScrubScreen verifies that scrubbing changes animation strip
 // while boards stay identical (animation-only boundary).
 func TestReplayScrubScreen(t *testing.T) {

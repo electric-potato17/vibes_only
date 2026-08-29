@@ -22,7 +22,11 @@ func NewHand(me int) *Hand {
 func (h *Hand) sync(g *api.GameState) {
 	serverHand := h.serverHand(g)
 	if h.cards == nil || len(h.cards) != len(serverHand) || !sameCards(h.cards, serverHand) {
-		// New hand: copy from server, init DisplayOrder
+		// New hand: copy from server, init DisplayOrder. The old selection is
+		// per-turn intent — those cards are gone (played/discarded/drawn out),
+		// and card IDs repeat across draws, so stale selections would silently
+		// eat the 5-slot cap. Clear it for the new hand.
+		h.sel = make(map[string]bool)
 		h.cards = make([]api.Card, len(serverHand))
 		copy(h.cards, serverHand)
 		for i := range h.cards {

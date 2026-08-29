@@ -15,15 +15,15 @@ func TestFormatTable(t *testing.T) {
 		wantLog, wantAn string
 	}{
 		{"card_played", api.Event{Type: "card_played", Player: 0, CardID: "c1", Detail: "Farmer"},
-			"P0 played Farmer ▶", "Farmer ▶"},
+			"P0 played Farmer ▶", "🧑 Farmer ▶"},
 		{"score_update_log_only", api.Event{Type: "score_update", Player: 1, Detail: "13"},
 			"P1 score ⚡13", ""},
 		{"card_expired", api.Event{Type: "card_expired", Detail: "Knight"},
 			"Knight expired 💨", "Knight 💨"},
 		{"card_drawn", api.Event{Type: "card_drawn", Player: 0, Detail: "Dog"},
-			"P0 drew Dog 📥", "📥 Dog"},
+			"P0 drew Dog 📥", "🧑 📥 Dog"},
 		{"card_discarded", api.Event{Type: "card_discarded", Player: 1, Detail: "Cat"},
-			"P1 discarded Cat 🗑", "Cat 🗑"},
+			"P1 discarded Cat 🗑", "🤖 Cat 🗑"},
 		{"turn_end_no_anim", api.Event{Type: "turn_end", Detail: "4"},
 			"→ turn 4", ""},
 		{"deck_exhausted", api.Event{Type: "deck_exhausted", Detail: "P0 draws 3"},
@@ -85,7 +85,7 @@ func TestAnimTextDelta(t *testing.T) {
 // the total untouched.
 func TestAnimTextPassthrough(t *testing.T) {
 	text, next := AnimText(api.Event{Type: "card_drawn", Player: 1, Detail: "Dog"}, 7)
-	if text != "📥 Dog" || next != 7 {
-		t.Errorf("passthrough = %q,%d; want \"📥 Dog\",7", text, next)
+	if text != "🤖 📥 Dog" || next != 7 {
+		t.Errorf("passthrough = %q,%d; want \"🤖 📥 Dog\",7", text, next)
 	}
 }

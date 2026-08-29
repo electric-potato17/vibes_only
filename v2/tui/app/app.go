@@ -60,6 +60,7 @@ type App struct {
 	toast    string
 	lastTurn int       // last merged CurrentTurn (bot-pace arming)
 	nextAct  time.Time // next auto-move time (bot-pace beat)
+	anim     *panel.Anim // live float birth tracking (cursor at tail)
 }
 
 // NewApp constructs the full wiring per CONTRACT Part 3.
@@ -91,6 +92,7 @@ func NewApp(client *api.Client, me int) *App {
 		shop:     shop,
 		spectate: false,
 		mode:     "menu",
+		anim:     panel.NewAnim(),
 	}
 	// Patch log's event reader now that app.events exists.
 	log.SetEvents(func() []api.Event { return app.events })
@@ -271,7 +273,10 @@ func (app *App) refresh(r *api.ReplayResp, err error) tea.Cmd {
 	if err != nil && !suppressed(err) {
 		app.toast = err.Error()
 	}
-	if r == nil {
+	// Never merge a payload without a world: a transient error or an empty
+	// body arrives with State == nil, and trusting it wholesale would swap
+	// app.world to nil and deref-panic on the next line.
+	if r == nil || r.State == nil {
 		return nil
 	}
 	app.merge(r)
@@ -359,7 +364,7 @@ func (app *App) renderBody(r Region, w, h int) string {
 	case Log:
 		return app.keys.Leaf(1).View(g, w, h)
 	case Floaters:
-		return animStrip(app.events, app.cursor, w, h)
+		return app.animStrip(app.events, app.cursor, w, h)
 	case Info:
 		return app.keys.Leaf(2).View(g, w, h)
 	case Hand:
@@ -369,13 +374,16 @@ func (app *App) renderBody(r Region, w, h int) string {
 }
 
 // merge trusts the server: world and the event log are replaced wholesale
-// with the payload (Dedupe collapses duplicate animation emits). The replay
-// cursor stays at the tail unless the user scrubbed back — then it clamps
-// into the fresh log instead of jumping.
+// with the payload (Dedupe collapses duplicate animation emits). Fresh events
+// at the tail get live-float births (Anim.Tail). The replay cursor stays at
+// the tail unless the user scrubbed back — then it clamps into the fresh log
+// instead of jumping.
 func (app *App) merge(r *api.ReplayResp) {
+	prevLen := len(app.events)
 	wasAtEnd := app.cursor >= len(app.events)
 	app.world = r.State
 	app.events = panel.Dedupe(r.Events)
+	app.anim.Tail(app.events, prevLen, time.Now())
 	if wasAtEnd {
 		app.cursor = len(app.events)
 	} else if app.cursor > len(app.events) {
@@ -634,9 +642,11 @@ func joinHelp(focused, global string) string {
 	return focused + "  ·  " + global
 }
 
-// animStrip renders the animation strip from events and cursor.
-// Called from View to slot into Floaters region.
-func animStrip(events []api.Event, cursor, w, h int) string {
-	rows := panel.AnimStrip(events, cursor, w)
+// animStrip renders the animation strip from events and cursor. Live play
+// (cursor at tail) uses the time-based float — events rise and fade. Scrub
+// mode (cursor behind tail) falls back to the deterministic ladder so
+// re-watching is clock-free.
+func (app *App) animStrip(events []api.Event, cursor, w, h int) string {
+	rows := app.anim.Strip(events, cursor, w, h, time.Now())
 	return strings.Join(rows, "\n")
 }

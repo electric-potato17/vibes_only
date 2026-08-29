@@ -3,6 +3,7 @@ package panel
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -123,5 +124,105 @@ func TestTruncateToWidth(t *testing.T) {
 	rows := AnimStrip(events, 1, 20)
 	if w := lipgloss.Width(rows[MaxAge-1]); w > 20 {
 		t.Errorf("row is %d cells wide, want ≤ 20", w)
+	}
+}
+
+// ── Live float (Anim.Strip) ──────────────────────────────────────────────────
+
+func findRow(rows []string, substr string) int {
+	for i, r := range rows {
+		if strings.Contains(ansi.Strip(r), substr) {
+			return i
+		}
+	}
+	return -1
+}
+
+// TestLiveFloatRisesAndFades: a live event is born on the bottom row, floats
+// up as time advances, and expires after FloatLife.
+func TestLiveFloatRisesAndFades(t *testing.T) {
+	an := NewAnim()
+	evts := []api.Event{played("Knight")}
+	now := time.Now()
+	an.Tail(evts, 0, now)
+
+	rows := an.Strip(evts, 1, 0, 8, now)
+	if r := findRow(rows, "Knight"); r != 7 {
+		t.Errorf("newborn at row %d, want 7 (bottom)", r)
+	}
+	if findRow(rows, "🤖") != -1 || findRow(rows, "🧑") != 7 {
+		t.Errorf("side tag missing/bad: %v", rows)
+	}
+
+	mid := an.Strip(evts, 1, 0, 8, now.Add(900*time.Millisecond))
+	rMid := findRow(mid, "Knight")
+	if rMid >= 7 {
+		t.Errorf("after 900ms still on row %d, want above bottom", rMid)
+	}
+
+	done := an.Strip(evts, 1, 0, 8, now.Add(FloatLife+1*time.Second))
+	if r := findRow(done, "Knight"); r != -1 {
+		t.Errorf("expired event still on row %d: %v", r, done)
+	}
+}
+
+// TestFloatStagger: a whole batch drawn at once (play_hand ack) enters one
+// event at a time — at t=0 only the first is up.
+func TestFloatStagger(t *testing.T) {
+	an := NewAnim()
+	evts := []api.Event{played("Knight"), played("Gardener")}
+	now := time.Now()
+	an.Tail(evts, 0, now)
+
+	rows := an.Strip(evts, 2, 0, 8, now)
+	if findRow(rows, "Knight") == -1 {
+		t.Errorf("first event missing at birth: %v", rows)
+	}
+	if findRow(rows, "Gardener") != -1 {
+		t.Errorf("second event should not be visible yet: %v", rows)
+	}
+
+	later := an.Strip(evts, 2, 0, 8, now.Add(FloatStagger+50*time.Millisecond))
+	if findRow(later, "Gardener") == -1 {
+		t.Errorf("second event never entered: %v", later)
+	}
+}
+
+// TestLiveKeepsOlderBirths: re-tail with a longer log preserves existing
+// births and staggers only the fresh tail.
+func TestLiveKeepsOlderBirths(t *testing.T) {
+	an := NewAnim()
+	evts := []api.Event{played("Knight")}
+	now := time.Now()
+	an.Tail(evts, 0, now)
+
+	more := append([]api.Event{}, evts...)
+	more = append(more, played("Veteran"))
+	an.Tail(more, len(evts), now.Add(500*time.Millisecond))
+
+	// Knight keeps its original birth — age 500ms = one row up from the
+	// bottom (a reset birth would put it back at row 7).
+	rows := an.Strip(more, 2, 0, 8, now.Add(500*time.Millisecond))
+	if r := findRow(rows, "Knight"); r != 6 {
+		t.Errorf("Knight birth reset: row %d, want 6 (age 500ms)", r)
+	}
+}
+
+// TestScrubPadded: scrubbing falls back to the deterministic ladder, padded
+// with dots to the box height.
+func TestScrubPadded(t *testing.T) {
+	an := NewAnim()
+	evts := []api.Event{played("A"), played("B")}
+	rows := an.Strip(evts, 2, 0, 8, time.Now()) // cursor == len → live; scrub would be < len
+	_ = rows
+	pad := an.Strip(evts, 1, 0, 8, time.Now()) // cursor 1 < len 2 → scrub path
+	if len(pad) != 8 {
+		t.Fatalf("scrub strip %d rows, want 8", len(pad))
+	}
+	if findRow(pad, "A") != 7 {
+		t.Errorf("scrub shows newest pre-cursor event at bottom, got %v", pad)
+	}
+	if findRow(pad, "B") != -1 {
+		t.Errorf("scrub must not show events beyond cursor: %v", pad)
 	}
 }

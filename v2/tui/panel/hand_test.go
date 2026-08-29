@@ -36,6 +36,45 @@ func TestToggleSelectsAndDeselectsByID(t *testing.T) {
 	}
 }
 
+// TestSelectionClearedOnNewHand: the turn-3 lockout regression — selections
+// are per-turn intent; when the hand changes (played / drawn out / opponent
+// effects), stale IDs must not survive and silently eat the 5-slot cap.
+func TestSelectionClearedOnNewHand(t *testing.T) {
+	g := handWorld("A", "B", "C")
+	h := NewHand(0)
+	h.Toggle(g, 0)
+	h.Toggle(g, 1)
+	if len(h.sel) != 2 {
+		t.Fatalf("setup: sel = %v, want 2 selected", h.sel)
+	}
+
+	// Hand changes to a fresh set (new cards, possibly same IDs later).
+	g.Player[0].Hand = []api.Card{{ID: "X", Key: "farmer"}, {ID: "Y", Key: "farmer"}}
+	h.sync(g)
+	if len(h.sel) != 0 {
+		t.Errorf("sel not cleared on hand change: %v", h.sel)
+	}
+
+	// Selecting the new hand works at full capacity (was silently refused).
+	h.Toggle(g, 0)
+	h.Toggle(g, 1)
+	if !reflect.DeepEqual(h.selectedIndices(g), []int{0, 1}) {
+		t.Errorf("sel = %v, want [0 1]", h.selectedIndices(g))
+	}
+}
+
+// TestSelectionSurvivesSameHand: within a turn the hand is stable, so
+// selections survive re-syncs (shifts/swaps/draws into the same set).
+func TestSelectionSurvivesSameHand(t *testing.T) {
+	g := handWorld("A", "B", "C")
+	h := NewHand(0)
+	h.Toggle(g, 1)
+	h.sync(g) // same IDs → no clear
+	if len(h.sel) != 1 || !h.sel["B"] {
+		t.Errorf("sel = %v, want [B] preserved", h.sel)
+	}
+}
+
 func TestToggleRespectsCap(t *testing.T) {
 	var ids []string
 	for i := 0; i < 6; i++ {
@@ -233,6 +272,7 @@ func TestPlayPayloadGuards(t *testing.T) {
 
 	h, g = mk()
 	g = handWorld("A", "B", "C", "D", "E", "F")
+	h.sync(g) // adopt the 6-card hand first (sync clears stale selections)
 	for _, id := range []string{"A", "B", "C", "D", "E", "F"} {
 		h.sel[id] = true
 	}
