@@ -105,6 +105,7 @@ func RegisterAction(cardKey string, event GameEvent, fn CardActionFunc) {
 
 func init() {
 	eventHandlers = map[GameEvent]EventHandler{
+			EventGameStart:      handleGameStart,
 		EventPlayHand:       handlePlayHand,
 		EventBeforeDiscard:  handleBeforeDiscard,
 		EventTurnEnd:        handleTurnEnd,
@@ -393,6 +394,14 @@ func handleTurnEnd(gs *GameState, ev Event) []Event {
 	}
 
 	return anims
+}
+
+// handleGameStart transitions the game from planning to executing phase.
+func handleGameStart(gs *GameState, ev Event) []Event {
+	if gs.Phase == PhasePlanning {
+		gs.Phase = PhaseExecuting
+	}
+	return nil
 }
 
 // handleTurnStart lets current player's cards respond.

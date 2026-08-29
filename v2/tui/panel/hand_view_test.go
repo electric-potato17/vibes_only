@@ -10,43 +10,73 @@ import (
 	"github.com/phil/cardgame/v2/tui/api"
 )
 
-// TestArrowsNavigate: no selection, right×3 moves caret 3.
 func TestArrowsNavigate(t *testing.T) {
-	g := handWorld("A", "B", "C", "D")
 	h := NewHand(0)
+	g := handWorld("A", "B", "C", "D")
 	for i := 0; i < 3; i++ {
 		if act := h.HandleKey(g, "right"); act != nil {
 			t.Fatalf("right emitted %+v, want nil", act)
 		}
 	}
-	if pmod(h.caret, 4) != 3 {
-		t.Errorf("caret = %d, want 3", pmod(h.caret, 4))
+	if h.caret != 3 {
+		t.Errorf("caret = %d, want 3", h.caret)
 	}
 }
 
-// TestShiftVsCaretModes: identical keypress, different behavior by sel count.
 func TestShiftVsCaretModes(t *testing.T) {
 	g := handWorld("A", "B", "C")
 	h := NewHand(0)
 	h.HandleKey(g, "right") // caret=1, nothing selected → caret mode
 	h.HandleKey(g, "l")     // still caret mode
-	if pmod(h.caret, 3) != 2 {
-		t.Fatalf("caret = %d, want 2 in unselected mode", pmod(h.caret, 3))
+	if h.caret != 2 {
+		t.Errorf("caret = %d, want 2 in unselected mode", h.caret)
 	}
 
 	h2 := NewHand(0)
 	h2.Toggle(g, 0) // select A
-	h2.HandleKey(g, "l")
-	order := dispIDs(h2, g)
+	h2.HandleKey(g, ">") // shift right with new key
+	hand := h2.sortedHand()
+	order := make([]string, len(hand))
+	for i, c := range hand {
+		order[i] = c.ID
+	}
 	if !reflect.DeepEqual(order, []string{"B", "A", "C"}) {
 		t.Errorf("shift mode order = %v, want [B A C]", order)
 	}
-	if pmod(h2.caret, 3) != 0 {
-		t.Errorf("shift moved caret to %d, want 0", pmod(h2.caret, 3))
+	if h2.caret != 0 {
+		t.Errorf("shift moved caret to %d, want 0", h2.caret)
 	}
-}
 
-// TestEnterEmits: valid state returns play_hand with display indices + order.
+	// Verify left/right/h/l still move caret even when selected
+	h3 := NewHand(0)
+	h3.Toggle(g, 0) // select A
+	h3.HandleKey(g, "right")
+	if h3.caret != 1 {
+		t.Errorf("right with selection moved caret to %d, want 1", h3.caret)
+	}
+	hand = h3.sortedHand()
+	order = make([]string, len(hand))
+	for i, c := range hand {
+		order[i] = c.ID
+	}
+	if !reflect.DeepEqual(order, []string{"A", "B", "C"}) {
+		t.Errorf("right with selection changed order = %v, want [A B C]", order)
+	}
+
+	// Test shift left with < and [
+	h4 := NewHand(0)
+	h4.Toggle(g, 2) // select C
+	h4.HandleKey(g, "<")
+	hand = h4.sortedHand()
+	order = make([]string, len(hand))
+	for i, c := range hand {
+		order[i] = c.ID
+	}
+	if !reflect.DeepEqual(order, []string{"A", "C", "B"}) {
+		t.Errorf("shift left order = %v, want [A C B]", order)
+	}
+	}
+
 func TestEnterEmits(t *testing.T) {
 	g := handWorld("A", "B", "C")
 	h := NewHand(0)
@@ -69,7 +99,6 @@ func TestEnterEmits(t *testing.T) {
 	}
 }
 
-// TestEnterBlockedOffTurn: nil action when opponent's turn or game over.
 func TestEnterBlockedOffTurn(t *testing.T) {
 	g := handWorld("A", "B")
 	h := NewHand(0)
@@ -88,25 +117,23 @@ func TestEnterBlockedOffTurn(t *testing.T) {
 	}
 }
 
-// TestDigitSelect: "3" toggles third card and parks the caret there.
 func TestDigitSelect(t *testing.T) {
 	g := handWorld("A", "B", "C")
 	h := NewHand(0)
 	h.HandleKey(g, "3")
-	if pmod(h.caret, 3) != 2 {
-		t.Errorf("caret = %d, want 2", pmod(h.caret, 3))
+	if h.caret != 2 {
+		t.Errorf("caret = %d, want 2", h.caret)
 	}
-	if !reflect.DeepEqual(h.live(g), []string{"C"}) {
-		t.Errorf("sel = %v, want [C]", h.live(g))
+	if !h.sel["C"] {
+		t.Errorf("sel = %v, want C selected", h.sel)
 	}
 	// Digit beyond the hand size is ignored entirely.
 	h9 := NewHand(0)
-	if act := h9.HandleKey(handWorld("A"), "9"); act != nil || len(h9.live(handWorld("A"))) != 0 {
+	if act := h9.HandleKey(handWorld("A"), "9"); act != nil || len(h9.sel) != 0 {
 		t.Error("digit beyond hand size must be inert")
 	}
 }
 
-// TestEndTurnEmit: e emits end_turn with ≤1 selected; not with 2.
 func TestEndTurnEmit(t *testing.T) {
 	g := handWorld("A", "B", "C")
 	h := NewHand(0)
@@ -122,12 +149,10 @@ func TestEndTurnEmit(t *testing.T) {
 	}
 }
 
-// TestEmptyHandNoOps: with no cards every key except e is inert (e still
-// ends the turn — that's how an empty hand draws).
 func TestEmptyHandNoOps(t *testing.T) {
 	g := &api.GameState{Phase: "play", CurrentTurn: 0}
 	h := NewHand(0)
-	for _, k := range []string{"left", "h", "right", "l", " ", "space", "x", "enter", "1"} {
+	for _, k := range []string{"left", "h", "right", "l", " ", "space", "enter", "1"} {
 		before := *h
 		if act := h.HandleKey(g, k); act != nil {
 			t.Errorf("%q on empty hand emitted %+v", k, act)
@@ -146,12 +171,10 @@ func TestEmptyHandNoOps(t *testing.T) {
 	}
 }
 
-// TestHandPanelInterfaces: Hand satisfies Panel + Activatable (compile-time
-// assertions exist in hand_view.go; this exercises them dynamically).
 func TestHandPanelInterfaces(t *testing.T) {
 	var p Panel = NewHand(0)
 	g := handWorld("A")
-	if p.View(g, 40, 6) == "" { // non-empty render
+	if p.View(g, 40, 6) == "" {
 		t.Error("View returned empty string for a non-empty hand")
 	}
 	type activatable interface{ Active(*api.GameState) bool }

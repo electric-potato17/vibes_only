@@ -179,6 +179,10 @@ func (app *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.resp != nil {
 			app.merge(msg.resp)
+			if p, a := app.mover(app.world); a != nil {
+				return app, app.send(p, a)
+			} else {
+			}
 			// Check for game over - transition to shop (but not in spectator mode)
 			if app.world != nil && app.world.Phase == "game_over" && app.DeckID != "" && app.mode == "game" && !app.spectate {
 				app.mode = "shop"
@@ -189,11 +193,8 @@ func (app *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					collection, _ := app.client.GetCollection(app.DeckID)
 					return shopLoadedMsg{visit: visit, contacts: contacts, coins: coins, collection: collection, err: err}
 				}
-			}
-			if p, a := app.mover(app.world); a != nil {
-					return app, app.send(p, a)
-				}
 		}
+	}
 
 	case menuLoadedMsg:
 		m := app.menu.(*panel.Menu)
@@ -325,8 +326,8 @@ func (app *App) merge(r *api.ReplayResp) {
 	if app.cursor == len(app.events)-len(fresh) {
 		app.cursor = len(app.events)
 	}
-	if app.keys.Zoomed() && !app.keys.Active(app.keys.Focused(), app.world) {
-		app.keys.Unzoom()
+	if app.keys.InFocus() && !app.keys.Active(app.keys.FocusedLeaf(), app.world) {
+		app.keys.Unfocus()
 	}
 	app.started = true
 }
@@ -471,16 +472,18 @@ func suppressed(err error) bool {
 		strings.Contains(s, "invalid action")
 }
 
+// isGameOver checks if game is over from GameState (uses Phase from server).
+func isGameOver(g *api.GameState) bool {
+	return g != nil && g.Phase == "game_over"
+}
+
 // HumanMover only acts for the bot (player 1). Human (player 0) plays manually.
-// Bot acts every `every` polls (100ms each).
+// Bot acts immediately on its turn.
 func HumanMover(every int) Mover {
-	if every <= 0 {
-		every = 1
-	}
-	polls := 0
+	// every is ignored - bot acts immediately on its turn
+	_ = every
 	return func(g *api.GameState) (int, *api.Action) {
-		polls++
-		if g == nil || g.Phase == "game_over" {
+		if isGameOver(g) {
 			return -1, nil
 		}
 		p := g.CurrentTurn
@@ -491,33 +494,22 @@ func HumanMover(every int) Mover {
 		if p == 0 {
 			return -1, nil
 		}
-		// Bot's turn: pace it
-		if polls%every != 0 {
-			return -1, nil
-		}
+		// Bot's turn: act immediately
 		return p, playListAction(g, p)
 	}
 }
 
 // RandomBot returns a Mover that plays ONE hand card for the player whose
-// turn it is; ends turn on empty hand. Paces itself: acts every `every`-th
-// poll (100ms each), so QA harnesses can slow the whole game down.
+// turn it is; ends turn on empty hand. Acts immediately on its turn.
 func RandomBot(every int) Mover {
-	if every <= 0 {
-		every = 1
-	}
-	polls := 0
+	// every is ignored - acts immediately on its turn
+	_ = every
 	return func(g *api.GameState) (int, *api.Action) {
-		polls++
-		if g == nil || g.Phase == "game_over" {
+		if isGameOver(g) {
 			return -1, nil
 		}
 		p := g.CurrentTurn
 		if p < 0 || p >= len(g.Player) {
-			return -1, nil
-		}
-		// Pace: act only every Nth poll
-		if polls%every != 0 {
 			return -1, nil
 		}
 		// Play first card (not random; deterministic for testing)
@@ -528,7 +520,7 @@ func RandomBot(every int) Mover {
 // BothSides returns a Mover that always acts for g.CurrentTurn (spectate mode).
 func BothSides() Mover {
 	return func(g *api.GameState) (int, *api.Action) {
-		if g == nil || g.Phase == "game_over" {
+		if isGameOver(g) {
 			return -1, nil
 		}
 		p := g.CurrentTurn

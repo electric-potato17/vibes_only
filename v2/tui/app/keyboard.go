@@ -7,19 +7,20 @@ import (
 )
 
 // Keyboard is the navigation core: which leaf owns the keyboard, and how the
-// arrow keys walk between leaves. The whole topology is DATA (steps/jumps);
-// the dispatcher is a tiny state machine per CONTRACT Part 1:
+// arrow keys walk between leaves. The whole topology is DATA (steps/jumps).
 //
-//	zoomed    + esc/tab   → unzoom (key consumed, NOT forwarded)
-//	zoomed    + other key → forwarded to the focused leaf only
-//	!zoomed   + enter/tab → zoom the focused leaf if it is Active
-//	!zoomed   + arrows    → step focus per the table (never reach a leaf)
-//	otherwise             → forwarded to the focused leaf
+// Two modes:
+//
+//	focused + esc/tab → unfocus (key consumed, NOT forwarded)
+//	focused + other   → forwarded to the focused leaf only
+//	!focused + tab    → focus the active leaf (no visual change)
+//	!focused + arrows → step focus per the table (never reach a leaf)
+//	otherwise         → forwarded to the focused leaf
 type Keyboard struct {
 	leaves []panel.Panel
 	meta   []panel.LeafMeta
 	focus  int
-	zoomed bool
+	focused bool       // true = arrows go to leaf; false = arrows navigate panels
 	active func(panel.Panel, *api.GameState) bool // nil = always true
 }
 
@@ -28,7 +29,7 @@ func NewKeyboard(leaves []panel.Panel, meta []panel.LeafMeta, active func(panel.
 	return &Keyboard{leaves: leaves, meta: meta, active: active}
 }
 
-// steps is the unzoomed arrow topology over leaf indices.
+// steps is the unfocused arrow topology over leaf indices.
 var steps = map[int]map[string]int{
 	0: {"down": 1}, // board → details row
 	1: {"up": 0, "left": 2, "right": 2, "down": 3},
@@ -38,26 +39,24 @@ var steps = map[int]map[string]int{
 
 // jumps are explicit focus commands that work from anywhere, bypassing
 // Active checks.
-var jumps = map[string]int{"i": 2} // i → info, zoomed
+var jumps = map[string]int{"i": 2} // i → info, focused
 
 // HandleKey routes one key per the dispatch table above. Returns whatever
 // action the focused leaf emitted (nil for pure navigation).
 func (kb *Keyboard) HandleKey(g *api.GameState, k string) *api.Action {
-	if kb.zoomed {
+	if kb.focused {
 		switch k {
 		case "esc", "tab":
-			kb.zoomed = false
+			kb.focused = false
 			return nil
 		}
 		return kb.leaves[kb.focus].HandleKey(g, k)
 	}
 	switch k {
 	case "tab":
-		// tab toggles zoom. enter is NOT here — it is the leaf's
-		// primary action (play for hand, etc.) and must fall through
-		// to the leaf's HandleKey below.
+		// tab enters focus mode on the active leaf. No visual zoom.
 		if kb.Active(kb.leaves[kb.focus], g) {
-			kb.zoomed = true
+			kb.focused = true
 		}
 		return nil
 	case "up", "down", "left", "right":
@@ -73,22 +72,22 @@ func (kb *Keyboard) HandleKey(g *api.GameState, k string) *api.Action {
 }
 
 // Jump applies an explicit jump key. Returns true when the key was in the
-// table (focus moved + zoomed), false otherwise. Bypasses Active.
+// table (focus moved + focused), false otherwise. Bypasses Active.
 func (kb *Keyboard) Jump(k string, g *api.GameState) bool {
 	idx, ok := jumps[k]
 	if !ok {
 		return false
 	}
 	kb.focus = idx
-	kb.zoomed = true
+	kb.focused = true
 	return true
 }
 
 // Leaf returns leaf i for the layout renderer.
 func (kb *Keyboard) Leaf(i int) panel.Panel { return kb.leaves[i] }
 
-// Focused returns the leaf that currently owns the keyboard.
-func (kb *Keyboard) Focused() panel.Panel { return kb.leaves[kb.focus] }
+// FocusedLeaf returns the leaf that currently owns the keyboard.
+func (kb *Keyboard) FocusedLeaf() panel.Panel { return kb.leaves[kb.focus] }
 
 // FocusedHelp surfaces the focused leaf's help row.
 func (kb *Keyboard) FocusedHelp() string {
@@ -98,11 +97,11 @@ func (kb *Keyboard) FocusedHelp() string {
 	return ""
 }
 
-// Zoomed reports whether the focused leaf is expanded full-screen.
-func (kb *Keyboard) Zoomed() bool { return kb.zoomed }
+// InFocus reports whether the focused leaf is in focus mode (arrows go to it).
+func (kb *Keyboard) InFocus() bool { return kb.focused }
 
-// Unzoom collapses any zoom.
-func (kb *Keyboard) Unzoom() { kb.zoomed = false }
+// Unfocus exits focus mode.
+func (kb *Keyboard) Unfocus() { kb.focused = false }
 
 // Focus is the focused leaf's index (layout titles use it).
 func (kb *Keyboard) Focus() int { return kb.focus }

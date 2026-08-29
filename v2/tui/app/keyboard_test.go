@@ -55,7 +55,7 @@ func totalKeys(fakes []*fakeLeaf) int {
 	return n
 }
 
-// TestOverviewArrowsStayOutOfWorkspace: unzoomed arrows never reach any
+// TestOverviewArrowsStayOutOfWorkspace: unfocused arrows never reach any
 // leaf's HandleKey; focus changes per the steps table.
 func TestOverviewArrowsStayOutOfWorkspace(t *testing.T) {
 	kb, fakes := fakeKB(true, true, true, true)
@@ -74,74 +74,72 @@ func TestOverviewArrowsStayOutOfWorkspace(t *testing.T) {
 	}
 }
 
-// TestEnterForwardsToLeaf: enter is the leaf's primary action — it
-// always forwards to the focused leaf and never zooms. tab is the
-// zoom toggle. This is the rule the user has been asking for: "enter
-// means select, not expand."
-func TestEnterForwardsToLeaf(t *testing.T) {
+// TestTabEntersFocus: tab enters focus mode on active leaf.
+func TestTabEntersFocus(t *testing.T) {
 	kb, fakes := fakeKB(true, true, true, true)
 	want := &api.Action{Type: "play"}
 	fakes[3].act = want // hand is leaf 3
 
 	kb.HandleKey(nil, "down") // 0→1
 	kb.HandleKey(nil, "down") // 1→3 (hand)
+	if act := kb.HandleKey(nil, "tab"); act != nil {
+		t.Errorf("tab emitted %+v", act)
+	}
+	if !kb.InFocus() {
+		t.Error("tab should enter focus mode")
+	}
 	if act := kb.HandleKey(nil, "enter"); act != want {
 		t.Errorf("enter did not forward to leaf; got %+v, want %+v", act, want)
-	}
-	if kb.Zoomed() {
-		t.Error("enter must never zoom")
 	}
 	if got := totalKeys(fakes); got != 1 || len(fakes[3].keys) != 1 || fakes[3].keys[0] != "enter" {
 		t.Errorf("enter delivered wrong: %v to leaf 3, want [enter]", fakes[3].keys)
 	}
 }
 
-// TestTabTogglesZoom: tab is the zoom toggle, both in and out.
-func TestTabTogglesZoom(t *testing.T) {
-	kb, _ := fakeKB(true, true, true, true)
-	kb.HandleKey(nil, "down")
-	if act := kb.HandleKey(nil, "tab"); act != nil {
-		t.Errorf("tab emitted %+v", act)
-	}
-	if !kb.Zoomed() {
-		t.Error("tab should zoom")
+// TestTabExitsFocus: tab exits focus mode.
+func TestTabExitsFocus(t *testing.T) {
+	kb, fakes := fakeKB(true, true, true, true)
+	kb.HandleKey(nil, "tab") // enter focus
+	if !kb.InFocus() {
+		t.Fatal("setup: expected focus")
 	}
 	if act := kb.HandleKey(nil, "tab"); act != nil {
 		t.Errorf("tab emitted %+v", act)
 	}
-	if kb.Zoomed() {
-		t.Error("second tab should unzoom")
+	if kb.InFocus() {
+		t.Error("second tab should exit focus")
+	}
+	if got := totalKeys(fakes); got != 0 {
+		t.Errorf("tab leaked to leaves %d times; exit keys are consumed", got)
 	}
 }
 
-// TestEscAlwaysExits: zoomed + esc/tab unzoom and the key is NOT forwarded.
-func TestEscAlwaysExits(t *testing.T) {
-	for _, k := range []string{"esc", "tab"} {
-		kb, fakes := fakeKB(true, true, true, true)
-		kb.HandleKey(nil, "tab") // zoom (not enter — enter forwards to leaf)
-		if !kb.Zoomed() {
-			t.Fatal("setup: expected zoom")
-		}
-		if act := kb.HandleKey(nil, k); act != nil {
-			t.Errorf("%q emitted %+v", k, act)
-		}
-		if kb.Zoomed() {
-			t.Errorf("%q did not unzoom", k)
-		}
-		if got := totalKeys(fakes); got != 0 {
-			t.Errorf("%q leaked to leaves %d times; exit keys are consumed", k, got)
-		}
+// TestEscExitsFocus: esc exits focus mode.
+func TestEscExitsFocus(t *testing.T) {
+	kb, fakes := fakeKB(true, true, true, true)
+	kb.HandleKey(nil, "tab") // enter focus
+	if !kb.InFocus() {
+		t.Fatal("setup: expected focus")
+	}
+	if act := kb.HandleKey(nil, "esc"); act != nil {
+		t.Errorf("esc emitted %+v", act)
+	}
+	if kb.InFocus() {
+		t.Error("esc did not exit focus")
+	}
+	if got := totalKeys(fakes); got != 0 {
+		t.Errorf("esc leaked to leaves %d times; exit keys are consumed", got)
 	}
 }
 
-// TestZoomedDelegation: zoomed non-nav key reaches ONLY the focused leaf.
-func TestZoomedDelegation(t *testing.T) {
+// TestFocusedDelegation: focused non-nav key reaches ONLY the focused leaf.
+func TestFocusedDelegation(t *testing.T) {
 	kb, fakes := fakeKB(true, true, true, true)
 	want := &api.Action{Type: "magic"}
 	fakes[1].act = want
 
 	kb.HandleKey(nil, "down") // focus leaf 1
-	kb.HandleKey(nil, "tab")  // zoom (not enter — enter forwards to leaf)
+	kb.HandleKey(nil, "tab")  // enter focus
 	kb.HandleKey(nil, "x")
 
 	if got := totalKeys(fakes); got != 1 || len(fakes[1].keys) != 1 {
@@ -149,7 +147,7 @@ func TestZoomedDelegation(t *testing.T) {
 	}
 }
 
-// TestJumpFromAnywhere: jump("i") from leaf 3 lands focus 2, zoomed,
+// TestJumpFromAnywhere: jump("i") from leaf 3 lands focus 2, focused,
 // bypassing an inactive info leaf.
 func TestJumpFromAnywhere(t *testing.T) {
 	kb, _ := fakeKB(true, true, false, true) // info INACTIVE — jump ignores it
@@ -158,8 +156,8 @@ func TestJumpFromAnywhere(t *testing.T) {
 	if !kb.Jump("i", nil) {
 		t.Fatal("jump i not in table")
 	}
-	if kb.Focus() != 2 || !kb.Zoomed() {
-		t.Errorf("jump landed focus=%d zoomed=%v, want 2/true", kb.Focus(), kb.Zoomed())
+	if kb.Focus() != 2 || !kb.InFocus() {
+		t.Errorf("jump landed focus=%d focused=%v, want 2/true", kb.Focus(), kb.InFocus())
 	}
 	if kb.Jump("z", nil) {
 		t.Error("unknown jump reported true")
@@ -167,15 +165,15 @@ func TestJumpFromAnywhere(t *testing.T) {
 }
 
 // TestUnknownKeyInert: unknown keys change no nav state and emit nothing at
-// the keyboard layer (they may still forward when unzoomed, per dispatch).
+// the keyboard layer (they may still forward when unfocused, per dispatch).
 func TestUnknownKeyInert(t *testing.T) {
 	kb, _ := fakeKB(true, true, true, true)
 	before := kb.Focus()
-	zBefore := kb.Zoomed()
+	fBefore := kb.InFocus()
 	if act := kb.HandleKey(nil, "µ"); act != nil {
 		t.Errorf("unknown key emitted %+v", act)
 	}
-	if kb.Focus() != before || kb.Zoomed() != zBefore {
+	if kb.Focus() != before || kb.InFocus() != fBefore {
 		t.Error("unknown key changed nav state")
 	}
 }

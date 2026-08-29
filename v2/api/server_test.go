@@ -616,8 +616,8 @@ func TestQuickstartPreset(t *testing.T) {
 		if state == nil {
 			t.Errorf("quickstart preset %s: state is nil", presetID)
 		}
-		if state.Phase != "planning" {
-			t.Errorf("quickstart preset %s: expected planning phase, got %s", presetID, state.Phase)
+		if state.Phase != "executing" {
+			t.Errorf("quickstart preset %s: expected executing phase, got %s", presetID, state.Phase)
 		}
 	}
 }

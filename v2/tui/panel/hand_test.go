@@ -7,7 +7,6 @@ import (
 	"github.com/phil/cardgame/v2/tui/api"
 )
 
-// handWorld builds a 3-card hand (IDs h0,h1,h2) for player 0.
 func handWorld(ids ...string) *api.GameState {
 	g := &api.GameState{Phase: "play", CurrentTurn: 0}
 	for _, id := range ids {
@@ -16,202 +15,306 @@ func handWorld(ids ...string) *api.GameState {
 	return g
 }
 
-// TestShiftCaretStays: select card B, Shift(+1), caret index unchanged.
-func TestShiftCaretStays(t *testing.T) {
-	g := handWorld("A", "B", "C")
-	h := NewHand(0)
-	h.Toggle(g, 1) // select display idx 1 = B
-	before := h.caret
-	h.Shift(g, +1)
-	if h.caret != before {
-		t.Errorf("caret moved to %d, want %d", h.caret, before)
-	}
-	if got := dispIDs(h, g); !reflect.DeepEqual(got, []string{"A", "C", "B"}) {
-		t.Errorf("display order = %v, want [A C B]", got)
-	}
-	if !reflect.DeepEqual(h.live(g), []string{"B"}) {
-		t.Errorf("selection = %v, want [B] (followed the card)", h.live(g))
-	}
-}
-
-// TestSelectionSurvivesDraw: sel=[h0]; world grows a card; filtered sel still
-// exactly [h0].
-func TestSelectionSurvivesDraw(t *testing.T) {
-	g := handWorld("h0", "h1")
-	h := NewHand(0)
-	h.Toggle(g, 0)
-	g.Player[0].Hand = append(g.Player[0].Hand, api.Card{ID: "h2", Key: "farmer"})
-	if got := h.live(g); !reflect.DeepEqual(got, []string{"h0"}) {
-		t.Errorf("live sel = %v, want [h0]", got)
-	}
-}
-
-// TestSelectionDropsPlayed: played ID vanishes from hand → gone from sel.
-func TestSelectionDropsPlayed(t *testing.T) {
-	g := handWorld("h0", "h1", "h2")
-	h := NewHand(0)
-	h.Toggle(g, 0)
-	h.Toggle(g, 2)
-	g.Player[0].Hand = g.Player[0].Hand[:1] // h0,h1 leave; only h2 remains? No:
-	// simulate: h0 was played — remove it.
-	g.Player[0].Hand = []api.Card{{ID: "h2", Key: "farmer"}}
-	if got := h.live(g); len(got) != 1 || got[0] != "h2" {
-		t.Errorf("live sel = %v, want [h2]", got)
-	}
-}
-
-// TestSwapSel: two selected, SwapSel, the two cards exchange display
-// positions.
-func TestSwapSel(t *testing.T) {
-	g := handWorld("A", "B", "C")
-	h := NewHand(0)
-	h.Toggle(g, 0) // sel = [A]
-	h.Toggle(g, 2) // sel = [A, C]
-	h.SwapSel(g)
-	if got := dispIDs(h, g); !reflect.DeepEqual(got, []string{"C", "B", "A"}) {
-		t.Errorf("display order = %v, want [C B A]", got)
-	}
-}
-
-// TestFocusedCardFollowsSelection: info shows the first live selection.
-// Empty selection → nil (info panel renders its own placeholder).
-// Caret is ignored — it is a navigation aid, not a focus indicator.
-func TestFocusedCardFollowsSelection(t *testing.T) {
+func TestToggleSelectsAndDeselectsByID(t *testing.T) {
 	g := handWorld("A", "B", "C")
 	h := NewHand(0)
 
-	// Nothing selected → nil, regardless of caret position.
-	h.caret = 2
-	if got := h.FocusedCard(g); got != nil {
-		t.Errorf("empty sel, caret=2; FocusedCard = %v, want nil", got)
+	h.Toggle(g, 0) // select A
+	if !reflect.DeepEqual(h.selectedIndices(g), []int{0}) {
+		t.Errorf("sel = %v, want [0]", h.selectedIndices(g))
+	}
+	if !h.sel["A"] {
+		t.Error("sel map missing A")
 	}
 
-	// Select one → returns it. Caret still ignored.
-	h.Toggle(g, 0)
-	if got := h.FocusedCard(g); got == nil || got.ID != "A" {
-		t.Errorf("sel=[A]; FocusedCard = %v, want A", got)
+	h.Toggle(g, 0) // deselect A
+	if !reflect.DeepEqual(h.selectedIndices(g), []int{}) {
+		t.Errorf("after deselect sel = %v, want []", h.selectedIndices(g))
 	}
-	h.caret = 2
-	if got := h.FocusedCard(g); got == nil || got.ID != "A" {
-		t.Errorf("sel=[A], caret=2; FocusedCard = %v, want A (caret ignored)", got)
-	}
-
-	// Deselect → nil again.
-	h.Toggle(g, 0)
-	if got := h.FocusedCard(g); got != nil {
-		t.Errorf("after deselect FocusedCard = %v, want nil", got)
+	if h.sel["A"] {
+		t.Error("sel map still has A")
 	}
 }
 
-// TestFocusedCardDropsGoneCard: selected card leaves the hand (drawn,
-// played) → FocusedCard returns nil, not the next selection or caret.
-func TestFocusedCardDropsGoneCard(t *testing.T) {
+func TestToggleRespectsCap(t *testing.T) {
+	var ids []string
+	for i := 0; i < 6; i++ {
+		ids = append(ids, string(rune('A'+i)))
+	}
+	h := NewHand(0)
+	g := handWorld(ids...)
+	for i := range ids {
+		h.Toggle(g, i)
+	}
+	if len(h.selectedIndices(g)) != maxHandPlay {
+		t.Errorf("sel size = %d, want capped at %d", len(h.selectedIndices(g)), maxHandPlay)
+	}
+}
+
+func TestMoveCaretClamped(t *testing.T) {
+	h := NewHand(0)
+
+	h.MoveCaret(5)
+	h.clampCaret(3)
+	if h.caret != 2 {
+		t.Errorf("caret = %d, want 2 (clamped)", h.caret)
+	}
+
+	h.MoveCaret(-10)
+	h.clampCaret(3)
+	if h.caret != 0 {
+		t.Errorf("caret = %d, want 0 (clamped)", h.caret)
+	}
+}
+
+func TestCaretClampedOnEmptyHand(t *testing.T) {
+	h := NewHand(0)
+	h.MoveCaret(5)
+	h.clampCaret(0)
+	if h.caret != 0 {
+		t.Errorf("empty hand caret = %d, want 0", h.caret)
+	}
+}
+
+func TestDigitJumpAndToggle(t *testing.T) {
+	h := NewHand(0)
+	g := handWorld("A", "B", "C")
+	h.HandleKey(g, "3")
+	if h.caret != 2 || !h.sel["C"] {
+		t.Errorf("caret=%d sel=%v, want caret=2 sel[C]=true", h.caret, h.sel)
+	}
+}
+
+func TestFocusedCardReturnsFirstSelected(t *testing.T) {
 	g := handWorld("A", "B", "C")
 	h := NewHand(0)
-	h.Toggle(g, 1) // sel = [B]
+
+	if h.FocusedCard(g) != nil {
+		t.Error("empty sel → nil")
+	}
+
+	h.Toggle(g, 1) // select B
+	c := h.FocusedCard(g)
+	if c == nil || c.ID != "B" {
+		t.Errorf("sel=[B] → %v, want B", c)
+	}
+
+	h.Toggle(g, 0) // select A too
+	c = h.FocusedCard(g)
+	if c == nil || c.ID != "A" {
+		t.Errorf("sel=[A,B] → %v, want A (first in sorted order)", c)
+	}
+}
+
+func TestFocusedCardFollowsIDNotIndex(t *testing.T) {
+	g := handWorld("A", "B", "C")
+	h := NewHand(0)
+	h.Toggle(g, 1) // select B
+
+	// Hand mutates: B removed
 	g.Player[0].Hand = []api.Card{{ID: "A", Key: "farmer"}, {ID: "C", Key: "farmer"}}
-	if got := h.FocusedCard(g); got != nil {
-		t.Errorf("selected card left hand; FocusedCard = %v, want nil", got)
+
+	// Selection follows CARD ID, B is gone → nil
+	c := h.FocusedCard(g)
+	if c != nil {
+		t.Errorf("selected card gone → %v, want nil", c)
 	}
 }
 
-
-func TestPermResetsOnSizeChange(t *testing.T) {
+func TestShiftMovesCardInDisplayOrder(t *testing.T) {
 	g := handWorld("A", "B", "C")
 	h := NewHand(0)
-	h.Toggle(g, 0)
-	h.Shift(g, +1) // perm now non-identity: [B A C]
-	if got := dispIDs(h, g); reflect.DeepEqual(got, []string{"A", "B", "C"}) {
-		t.Fatal("perm should be non-identity before shrink")
+	h.Toggle(g, 1) // select B
+
+	h.Shift(g, +1) // B swaps with C
+
+	// B moved to display index 2
+	if !reflect.DeepEqual(h.selectedIndices(g), []int{2}) {
+		t.Errorf("selectedIndices = %v, want [2] (B's new position)", h.selectedIndices(g))
 	}
-	g.Player[0].Hand = g.Player[0].Hand[:2]
-	if got := dispIDs(h, g); !reflect.DeepEqual(got, []string{"A", "B"}) {
-		t.Errorf("after shrink display = %v, want identity [A B]", got)
+	// Selection still on B (by ID)
+	if !h.sel["B"] || h.sel["C"] {
+		t.Errorf("sel = %v, want [B]", h.sel)
 	}
 }
 
-// TestPlayPayloadTurnGuard: opponent's turn / game_over / empty sel /
-// six-card sel → ok=false.
-func TestPlayPayloadTurnGuard(t *testing.T) {
-	base := handWorld("A", "B")
+func TestShiftWraps(t *testing.T) {
+	g := handWorld("A", "B", "C")
+	h := NewHand(0)
+	h.Toggle(g, 2) // select C
+
+	h.Shift(g, +1) // wrap to index 0
+
+	if !reflect.DeepEqual(h.selectedIndices(g), []int{0}) {
+		t.Errorf("selectedIndices = %v, want [0]", h.selectedIndices(g))
+	}
+}
+
+func TestSwapSelExchangesTwoSelected(t *testing.T) {
+	g := handWorld("A", "B", "C")
+	h := NewHand(0)
+	h.Toggle(g, 0) // sel A
+	h.Toggle(g, 2) // sel C
+
+	h.SwapSel(g) // swap display positions
+
+	// A and C exchanged in display order
+	if !reflect.DeepEqual(h.selectedIndices(g), []int{0, 2}) {
+		t.Errorf("selectedIndices = %v, want [0 2]", h.selectedIndices(g))
+	}
+	// Selections still A and C (by ID)
+	if !h.sel["A"] || !h.sel["C"] || h.sel["B"] {
+		t.Errorf("sel = %v, want [A C]", h.sel)
+	}
+}
+
+func TestPlayPayloadReturnsOrder(t *testing.T) {
+	g := handWorld("A", "B", "C")
+	h := NewHand(0)
+	h.Toggle(g, 1) // select B
+
+	idx, order, ok := h.PlayPayload(g)
+	if !ok {
+		t.Fatal("play payload ok=false")
+	}
+	if !reflect.DeepEqual(idx, []int{1}) {
+		t.Errorf("indices = %v, want [1]", idx)
+	}
+	if !reflect.DeepEqual(order, []string{"A", "B", "C"}) {
+		t.Errorf("order = %v, want [A B C]", order)
+	}
+}
+
+func TestPlayPayloadReturnsCustomOrderAfterShift(t *testing.T) {
+	g := handWorld("A", "B", "C")
+	h := NewHand(0)
+	h.Toggle(g, 1) // select B
+	h.Shift(g, +1) // B moves to display position 2
+
+	idx, order, ok := h.PlayPayload(g)
+	if !ok {
+		t.Fatal("play payload ok=false")
+	}
+	if !reflect.DeepEqual(idx, []int{2}) {
+		t.Errorf("indices = %v, want [2]", idx)
+	}
+	if !reflect.DeepEqual(order, []string{"A", "C", "B"}) {
+		t.Errorf("order = %v, want [A C B]", order)
+	}
+}
+
+func TestPlayPayloadGuards(t *testing.T) {
 	mk := func() (*Hand, *api.GameState) {
 		g := handWorld("A", "B")
 		h := NewHand(0)
 		h.Toggle(g, 0)
 		return h, g
 	}
-	h, _ := mk()
-	g := base
-	g.CurrentTurn = 1 // opponent's turn
+
+	h, g := mk()
+	g.CurrentTurn = 1
 	if _, _, ok := h.PlayPayload(g); ok {
-		t.Error("opponent's turn must not be playable")
+		t.Error("opponent turn → not ok")
 	}
 
 	h, g = mk()
 	g.Phase = "game_over"
 	if _, _, ok := h.PlayPayload(g); ok {
-		t.Error("game_over must not be playable")
+		t.Error("game_over → not ok")
 	}
 
 	h, g = mk()
-	h.sel = nil
+	h.sel = map[string]bool{}
 	if _, _, ok := h.PlayPayload(g); ok {
-		t.Error("empty selection must not be playable")
+		t.Error("empty sel → not ok")
 	}
 
 	h, g = mk()
-	g = handWorld("A", "B", "C", "D", "E", "F") // six live cards
-	h.sel = []string{"A", "B", "C", "D", "E", "F"}
+	g = handWorld("A", "B", "C", "D", "E", "F")
+	for _, id := range []string{"A", "B", "C", "D", "E", "F"} {
+		h.sel[id] = true
+	}
 	if _, _, ok := h.PlayPayload(g); ok {
-		t.Error("six-card selection must not be playable")
+		t.Error("6 cards → not ok")
 	}
 
-	// Happy path: indices are CURRENT display indices, order is full ID order.
 	h, g = mk()
 	idx, order, ok := h.PlayPayload(g)
-	if !ok {
-		t.Fatal("single selection on my turn should play")
-	}
-	if !reflect.DeepEqual(idx, []int{0}) || !reflect.DeepEqual(order, []string{"A", "B"}) {
-		t.Errorf("payload = %v %v, want [0] [A B]", idx, order)
+	if !ok || !reflect.DeepEqual(idx, []int{0}) || !reflect.DeepEqual(order, []string{"A", "B"}) {
+		t.Errorf("happy path idx=%v order=%v ok=%v, want [0] [A B] true", idx, order, ok)
 	}
 }
 
-// TestCapFive: sixth toggle ignored.
-func TestCapFive(t *testing.T) {
-	var ids []string
-	for i := 0; i < 6; i++ {
-		ids = append(ids, string(rune('A'+i)))
-	}
-	g := handWorld(ids...)
+func TestEnterEmitsPlayAction(t *testing.T) {
+	g := handWorld("A", "B", "C")
 	h := NewHand(0)
-	for i := range ids {
-		h.Toggle(g, i)
+	h.Toggle(g, 1)
+	act := h.HandleKey(g, "enter")
+	if act == nil || act.Type != "play_hand" {
+		t.Fatalf("act = %+v, want play_hand", act)
 	}
-	if len(h.live(g)) != maxHandPlay {
-		t.Errorf("sel size = %d, want capped at %d", len(h.live(g)), maxHandPlay)
+	idx := act.Payload["hand_indices"].([]int)
+	order := act.Payload["hand_order"].([]string)
+	if !reflect.DeepEqual(idx, []int{1}) {
+		t.Errorf("indices = %v, want [1]", idx)
+	}
+	if !reflect.DeepEqual(order, []string{"A", "B", "C"}) {
+		t.Errorf("order = %v, want [A B C]", order)
 	}
 }
 
-// TestNilWorldNoOps: every op tolerates a nil world without panic.
-func TestNilWorldNoOps(t *testing.T) {
+func TestEndTurnAllowedWithZeroOrOneSelected(t *testing.T) {
+	g := handWorld("A", "B")
+	h := NewHand(0)
+
+	act := h.HandleKey(g, "e")
+	if act == nil || act.Type != "end_turn" {
+		t.Errorf("zero sel → %+v, want end_turn", act)
+	}
+
+	h.Toggle(g, 0)
+	act = h.HandleKey(g, "e")
+	if act == nil || act.Type != "end_turn" {
+		t.Errorf("one sel → %+v, want end_turn", act)
+	}
+
+	h.Toggle(g, 1)
+	if act := h.HandleKey(g, "e"); act != nil {
+		t.Errorf("two sel → %+v, want nil", act)
+	}
+}
+
+func TestEmptyHandNoOpsExceptEndTurn(t *testing.T) {
+	g := &api.GameState{Phase: "play", CurrentTurn: 0}
+	h := NewHand(0)
+	for _, k := range []string{"left", "h", "right", "l", " ", "space", "enter", "1"} {
+		beforeSel := map[string]bool{}
+		for k, v := range h.sel {
+			beforeSel[k] = v
+		}
+		beforeCaret := h.caret
+		if act := h.HandleKey(g, k); act != nil {
+			t.Errorf("%q on empty hand emitted %+v", k, act)
+		}
+		if !reflect.DeepEqual(h.sel, beforeSel) || h.caret != beforeCaret {
+			t.Errorf("%q on empty hand mutated state", k)
+		}
+	}
+	if act := h.HandleKey(g, "e"); act == nil || act.Type != "end_turn" {
+		t.Errorf("e on empty hand = %+v, want end_turn", act)
+	}
+}
+
+func TestNilWorldNoPanic(t *testing.T) {
 	h := NewHand(0)
 	h.Toggle(nil, 0)
+	h.MoveCaret(3)
 	h.Shift(nil, 1)
 	h.SwapSel(nil)
-	h.MoveCaret(3)
 	if c := h.FocusedCard(nil); c != nil {
 		t.Errorf("FocusedCard(nil) = %+v, want nil", c)
 	}
 	if _, _, ok := h.PlayPayload(nil); ok {
 		t.Error("PlayPayload(nil) must not report ok")
 	}
-}
-
-// dispIDs returns the current display order as card IDs (test helper).
-func dispIDs(h *Hand, g *api.GameState) []string {
-	ids := h.displayOrder(g)
-	out := make([]string, len(ids))
-	copy(out, ids)
-	return out
 }

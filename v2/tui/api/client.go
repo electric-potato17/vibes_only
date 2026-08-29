@@ -46,11 +46,12 @@ type Side struct {
 }
 
 type Card struct {
-	ID       string `json:"id"`
-	Key      string `json:"key"`
-	Duration int    `json:"duration"`
-	TmpScore int    `json:"tmp_score"`
-	Color    string `json:"color"`
+	ID            string `json:"id"`
+	Key           string `json:"key"`
+	Duration      int    `json:"duration"`
+	TmpScore      int    `json:"tmp_score"`
+	Color         string `json:"color"`
+	DisplayOrder  int    `json:"-"` // local only; not sent to server
 }
 
 type Event struct {
