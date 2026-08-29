@@ -113,7 +113,7 @@ func TestFullGameFlow(t *testing.T) {
 	}
 
 	// 9. End turn (player 0 just played, so it's now player 1's turn - but we can end turn)
-	postAction(t, srv, gid, 1, "turn_end", map[string]interface{}{})
+	postAction(t, srv, gid, 1, "end_turn", map[string]interface{}{})
 
 	// 10. Verify results
 	state = getState(t, srv, gid)
@@ -155,7 +155,7 @@ func TestReplayEndpoint(t *testing.T) {
 	state = getState(t, srv, gid)
 	farmerIdx = findCard(state, 1, "farmer")
 	postAction(t, srv, gid, 1, "play_hand", map[string]interface{}{"hand_indices": []interface{}{float64(farmerIdx)}})
-	postAction(t, srv, gid, 0, "turn_end", map[string]interface{}{})
+	postAction(t, srv, gid, 0, "end_turn", map[string]interface{}{})
 
 	// Replay from seq 0
 	replay := getReplay(t, srv, gid, 0)

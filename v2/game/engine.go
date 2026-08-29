@@ -16,20 +16,20 @@ type GameEvent string
 
 const (
 	// Game lifecycle
-	EventGameStart          GameEvent = "game_start"
-	EventGameOver           GameEvent = "game_over"
+	EventGameStart GameEvent = "game_start"
+	EventGameOver  GameEvent = "game_over"
 
 	// Turn lifecycle
 	EventTurnStart GameEvent = "turn_start"
 	EventTurnEnd   GameEvent = "turn_end"
 
 	// Card play sequence - batch hand play
-	EventPlayHand            GameEvent = "play_hand"
-	EventCardPlayed          GameEvent = "card_played"
-	EventOpponentCardPlayed  GameEvent = "opponent_card_played"
+	EventPlayHand           GameEvent = "play_hand"
+	EventCardPlayed         GameEvent = "card_played"
+	EventOpponentCardPlayed GameEvent = "opponent_card_played"
 
 	// Card lifecycle - discard flow
-	EventBeforeDiscard GameEvent = "before_discard"
+	EventDiscard       GameEvent = "discard"
 	EventCardDiscarded GameEvent = "card_discarded"
 	EventCardDrawn     GameEvent = "card_drawn"
 	EventCardExpired   GameEvent = "card_expired"
@@ -61,7 +61,6 @@ const (
 	ActionAddScore        ActionType = "add_score"
 	ActionDrawCard        ActionType = "draw_card"
 	ActionAddScoreBoard   ActionType = "add_score_board"
-	ActionDiscardHand     ActionType = "discard_hand"
 	ActionRemoveFromBoard ActionType = "remove_from_board"
 	ActionMoveToHand      ActionType = "move_to_hand"
 	ActionSearchDeck      ActionType = "search_deck"
@@ -105,17 +104,16 @@ func RegisterAction(cardKey string, event GameEvent, fn CardActionFunc) {
 
 func init() {
 	eventHandlers = map[GameEvent]EventHandler{
-			EventGameStart:      handleGameStart,
-		EventPlayHand:       handlePlayHand,
-		EventBeforeDiscard:  handleBeforeDiscard,
-		EventTurnEnd:        handleTurnEnd,
-		EventTurnStart:      handleTurnStart,
+		EventGameStart: handleGameStart,
+		EventPlayHand:  handlePlayHand,
+		EventDiscard:   handleDiscard,
+		EventTurnEnd:   handleTurnEnd,
+		EventTurnStart: handleTurnStart,
 	}
 	actionExecutors = map[ActionType]ActionExecutor{
 		ActionAddScore:        executeAddScore,
 		ActionDrawCard:        executeDrawCard,
 		ActionAddScoreBoard:   executeAddScoreBoard,
-		ActionDiscardHand:     executeDiscardHand,
 		ActionRemoveFromBoard: executeRemoveFromBoard,
 		ActionMoveToHand:      executeMoveToHand,
 		ActionSearchDeck:      executeSearchDeck,
@@ -137,6 +135,12 @@ func ProcessAll(gs *GameState, events []Event) []Event {
 		allAnims = append(allAnims, anims...)
 		gs.processed = ev.Seq
 	}
+	// NOTE: no derived-field writeback here. All fields (Phase, Winner,
+	// Turn, CurrentTurn, Score, DeckRemaining, Discard) are maintained
+	// inline by handlers and action executors as each event is applied —
+	// the replay itself IS the derivation. Writing back scan-computed
+	// values would clobber genuine working state (e.g. the discard pile
+	// built by play/discard handling) and diverge game outcomes.
 	return allAnims
 }
 
@@ -277,7 +281,7 @@ func handlePlayHand(gs *GameState, ev Event) []Event {
 				if discarded.Duration > 0 {
 					RegisterGhost(gs, discarded.Key, ev.Player, discarded.Duration, EventCardPlayed)
 					RegisterGhost(gs, discarded.Key, ev.Player, discarded.Duration, EventTurnEnd)
-					RegisterGhost(gs, discarded.Key, ev.Player, discarded.Duration, EventBeforeDiscard)
+					RegisterGhost(gs, discarded.Key, ev.Player, discarded.Duration, EventDiscard)
 					RegisterGhost(gs, discarded.Key, ev.Player, discarded.Duration, EventOpponentCardPlayed)
 					RegisterGhost(gs, discarded.Key, ev.Player, discarded.Duration, EventTurnStart)
 				}
@@ -292,8 +296,8 @@ func handlePlayHand(gs *GameState, ev Event) []Event {
 	return anims
 }
 
-// handleBeforeDiscard processes manual discard.
-func handleBeforeDiscard(gs *GameState, ev Event) []Event {
+// handleDiscard processes manual discard.
+func handleDiscard(gs *GameState, ev Event) []Event {
 	var anims []Event
 	handIdx := PayloadInt(ev.Payload, "hand_index", 0)
 	if handIdx < 0 || handIdx >= len(gs.Player[ev.Player].Hand) {
@@ -311,12 +315,12 @@ func handleBeforeDiscard(gs *GameState, ev Event) []Event {
 	if card.Duration > 0 {
 		RegisterGhost(gs, card.Key, ev.Player, card.Duration, EventCardPlayed)
 		RegisterGhost(gs, card.Key, ev.Player, card.Duration, EventTurnEnd)
-		RegisterGhost(gs, card.Key, ev.Player, card.Duration, EventBeforeDiscard)
+		RegisterGhost(gs, card.Key, ev.Player, card.Duration, EventDiscard)
 		RegisterGhost(gs, card.Key, ev.Player, card.Duration, EventOpponentCardPlayed)
 		RegisterGhost(gs, card.Key, ev.Player, card.Duration, EventTurnStart)
 	}
 
-	anims = append(anims, runCardTriggers(gs, ev, collectAllCards(gs), 0, map[GameEvent]bool{EventBeforeDiscard: true})...)
+	anims = append(anims, runCardTriggers(gs, ev, collectAllCards(gs), 0, map[GameEvent]bool{EventDiscard: true})...)
 	return anims
 }
 
@@ -467,24 +471,6 @@ func executeAddScoreBoard(gs *GameState, a *Action) ([]Event, []Event) {
 	anims := []Event{{Type: "score_update", Player: a.Player, Detail: strconv.Itoa(gs.Player[a.Player].Score)}}
 	emitted := []Event{{Type: EventScoreGained, Player: a.Player, Payload: map[string]any{"amount": boardCount}}}
 	return anims, emitted
-}
-
-func executeDiscardHand(gs *GameState, a *Action) ([]Event, []Event) {
-	handIdx := PayloadInt(a.Payload, "hand_index", -1)
-	if handIdx < 0 || handIdx >= len(gs.Player[a.Player].Hand) {
-		return nil, nil
-	}
-	card := gs.DiscardHandCard(a.Player, handIdx)
-	anims := []Event{{Type: "card_discarded", CardID: card.ID, Player: a.Player, Detail: card.Name()}}
-	if card.Duration > 0 {
-		RegisterGhost(gs, card.Key, a.Player, card.Duration, EventCardPlayed)
-		RegisterGhost(gs, card.Key, a.Player, card.Duration, EventTurnEnd)
-		RegisterGhost(gs, card.Key, a.Player, card.Duration, EventBeforeDiscard)
-		RegisterGhost(gs, card.Key, a.Player, card.Duration, EventOpponentCardPlayed)
-		RegisterGhost(gs, card.Key, a.Player, card.Duration, EventTurnStart)
-	}
-	anims = append(anims, runCardTriggers(gs, Event{Type: EventBeforeDiscard, Player: a.Player}, collectAllCards(gs), 0, map[GameEvent]bool{})...)
-	return anims, nil
 }
 
 func executeRemoveFromBoard(gs *GameState, a *Action) ([]Event, []Event) {
@@ -744,8 +730,8 @@ func ValidateEvent(state *GameState, ev Event) error {
 			return ErrNotYourTurn
 		}
 		return nil
-	case EventBeforeDiscard:
-		return validateDiscardHandCard(state, ev)
+	case EventDiscard:
+		return validateDiscard(state, ev)
 	default:
 		return fmt.Errorf("unknown event type: %s", ev.Type)
 	}
@@ -793,7 +779,7 @@ func validatePlayCard(s *GameState, ev Event) error {
 	return nil
 }
 
-func validateDiscardHandCard(s *GameState, ev Event) error {
+func validateDiscard(s *GameState, ev Event) error {
 	if ev.Player != s.CurrentTurn {
 		return ErrNotYourTurn
 	}

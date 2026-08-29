@@ -22,20 +22,20 @@ import (
 // deadlock that a plain map would cause.
 // merchantPools holds card pools for merchant services, loaded from merchant_pools.json
 type merchantPools struct {
-	BuyCardUnits   []string `json:"buy_card_units"`
-	BuyRareUnits   []string `json:"buy_rare_units"`
-	BuyModifier    []string `json:"buy_modifier"`
-	BuyMysteryAll  []string `json:"buy_mystery_all"`
+	BuyCardUnits  []string `json:"buy_card_units"`
+	BuyRareUnits  []string `json:"buy_rare_units"`
+	BuyModifier   []string `json:"buy_modifier"`
+	BuyMysteryAll []string `json:"buy_mystery_all"`
 }
 
 type MemoryStore struct {
-	mu           sync.Mutex
-	players      map[string]*Player
-	decks        map[string]*DeckMeta
-	games        map[string]*GameMeta
-	events       map[string][]game.Event
-	gameLocks    sync.Map                   // gameID -> *sync.Mutex
-	packRNG      *game.XorShift64           // deterministic RNG for pack opening
+	mu            sync.Mutex
+	players       map[string]*Player
+	decks         map[string]*DeckMeta
+	games         map[string]*GameMeta
+	events        map[string][]game.Event
+	gameLocks     sync.Map         // gameID -> *sync.Mutex
+	packRNG       *game.XorShift64 // deterministic RNG for pack opening
 	merchantPools *merchantPools
 }
 
@@ -124,15 +124,15 @@ func (s *MemoryStore) CreateDeck(ctx context.Context, playerID, name string) (*D
 	defer s.mu.Unlock()
 
 	deck := &DeckMeta{
-		ID:              "d-" + newID(8),
-		PlayerID:        playerID,
-		Name:            name,
-		Cards:           make(Deck),
-		Coins:           0,
-		Collection:      make(map[string]int),
-		MatchmakingElo:  1000,
-		CreatedAt:       "now",
-		UpdatedAt:       "now",
+		ID:             "d-" + newID(8),
+		PlayerID:       playerID,
+		Name:           name,
+		Cards:          make(Deck),
+		Coins:          0,
+		Collection:     make(map[string]int),
+		MatchmakingElo: 1000,
+		CreatedAt:      "now",
+		UpdatedAt:      "now",
 	}
 	s.decks[deck.ID] = deck
 	return deck, nil
@@ -302,7 +302,8 @@ func (s *MemoryStore) ApplyAction(
 
 	// Replay to get current state
 	var initial *game.GameState
-	if len(g.DeckKeys) > 0 {
+	deckKeys := game.DeckFromStart(events, g.DeckKeys)
+	if len(deckKeys) > 0 {
 		// Derive seed from first event for deterministic replay. MUST
 		// parse as string — see loadState in api/server.go for the same
 		// requirement. If these two paths drift (one reads string, the
@@ -318,7 +319,7 @@ func (s *MemoryStore) ApplyAction(
 				}
 			}
 		}
-		initial = game.NewGameWithDeck(g.DeckKeys, seed)
+		initial = game.NewGameWithDeck(deckKeys, seed)
 	} else {
 		initial = game.NewGame()
 	}
@@ -460,7 +461,6 @@ func (s *MemoryStore) SaveDeckCollection(ctx context.Context, deckID string, car
 }
 
 // ─── Shop ────────────────────────────────────────────────────────────────
-
 
 // GetPackCatalog returns the available pack types.
 func (s *MemoryStore) GetPackCatalog(ctx context.Context) ([]PackInfo, error) {
@@ -737,19 +737,19 @@ func (s *MemoryStore) ExecuteMerchantService(ctx context.Context, deckID string,
 	var result *ServiceResult
 	switch service.Type {
 	case ServiceBuyCard:
-		result = s.executeBuyCard(ctx, deckID, cost, game.NewXorShift64(visit.Seed + uint64(serviceIndex)))
+		result = s.executeBuyCard(ctx, deckID, cost, game.NewXorShift64(visit.Seed+uint64(serviceIndex)))
 	case ServiceSellFromDeck:
-		result = s.executeSellFromDeck(ctx, deckID, cost, game.NewXorShift64(visit.Seed + uint64(serviceIndex)))
+		result = s.executeSellFromDeck(ctx, deckID, cost, game.NewXorShift64(visit.Seed+uint64(serviceIndex)))
 	case ServiceBlessCard:
-		result = s.executeBlessCard(ctx, deckID, cost, service.BlessPool, game.NewXorShift64(visit.Seed + uint64(serviceIndex)))
+		result = s.executeBlessCard(ctx, deckID, cost, service.BlessPool, game.NewXorShift64(visit.Seed+uint64(serviceIndex)))
 	case ServiceBuyRare:
-		result = s.executeBuyRare(ctx, deckID, cost, game.NewXorShift64(visit.Seed + uint64(serviceIndex)))
+		result = s.executeBuyRare(ctx, deckID, cost, game.NewXorShift64(visit.Seed+uint64(serviceIndex)))
 	case ServiceBuyModifier:
-		result = s.executeBuyModifier(ctx, deckID, cost, game.NewXorShift64(visit.Seed + uint64(serviceIndex)))
+		result = s.executeBuyModifier(ctx, deckID, cost, game.NewXorShift64(visit.Seed+uint64(serviceIndex)))
 	case ServiceBuyMystery:
-		result = s.executeBuyMystery(ctx, deckID, cost, game.NewXorShift64(visit.Seed + uint64(serviceIndex)))
+		result = s.executeBuyMystery(ctx, deckID, cost, game.NewXorShift64(visit.Seed+uint64(serviceIndex)))
 	case ServiceBuyPack:
-		result = s.executeBuyPack(ctx, deckID, cost, service.PackType, game.NewXorShift64(visit.Seed + uint64(serviceIndex)))
+		result = s.executeBuyPack(ctx, deckID, cost, service.PackType, game.NewXorShift64(visit.Seed+uint64(serviceIndex)))
 	default:
 		return visit, &ServiceResult{Success: false, Message: "Unknown service type"}, nil
 	}

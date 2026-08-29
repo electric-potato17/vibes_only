@@ -18,42 +18,42 @@ import (
 
 // BatchMetrics holds aggregated metrics from multiple games.
 type BatchMetrics struct {
-	TotalGames       int            `json:"total_games"`
-	TotalTurns       int            `json:"total_turns"`
-	AvgTurnsPerGame  float64        `json:"avg_turns_per_game"`
-	WinRates         map[int]int    `json:"win_rates"`         // player -> wins
-	ScoreDistribution ScoreDist     `json:"score_distribution"`
-	CardPlayCounts   map[string]int `json:"card_play_counts"`  // card key -> times played
-	CardWinRates     map[string]CardWinRate `json:"card_win_rates"`
-	GameDurationMs   int64          `json:"game_duration_ms"`
-	Timestamp        string         `json:"timestamp"`
+	TotalGames        int                    `json:"total_games"`
+	TotalTurns        int                    `json:"total_turns"`
+	AvgTurnsPerGame   float64                `json:"avg_turns_per_game"`
+	WinRates          map[int]int            `json:"win_rates"` // player -> wins
+	ScoreDistribution ScoreDist              `json:"score_distribution"`
+	CardPlayCounts    map[string]int         `json:"card_play_counts"` // card key -> times played
+	CardWinRates      map[string]CardWinRate `json:"card_win_rates"`
+	GameDurationMs    int64                  `json:"game_duration_ms"`
+	Timestamp         string                 `json:"timestamp"`
 }
 
 type ScoreDist struct {
-	Min   int     `json:"min"`
-	Max   int     `json:"max"`
-	Mean  float64 `json:"mean"`
+	Min    int     `json:"min"`
+	Max    int     `json:"max"`
+	Mean   float64 `json:"mean"`
 	Median float64 `json:"median"`
-	P90   float64 `json:"p90"`
+	P90    float64 `json:"p90"`
 }
 
 type CardWinRate struct {
-	Plays   int     `json:"plays"`
-	Wins    int     `json:"wins"`
-	WinRate float64 `json:"win_rate"`
+	Plays    int     `json:"plays"`
+	Wins     int     `json:"wins"`
+	WinRate  float64 `json:"win_rate"`
 	AvgScore float64 `json:"avg_score_contribution"`
 }
 
 // BatchRunnerConfig configures a batch run.
 type BatchRunnerConfig struct {
-	NumGames          int
-	Provider0         DecisionProvider
-	Provider1         DecisionProvider
-	DeckComposition   map[string]int
-	BaseURL           string
-	Concurrency       int // number of parallel game runners
-	RandomizeDecks    bool // if true, vary deck composition per game
-	RandomSeed        int64 // seed for deck randomization (0 = auto)
+	NumGames        int
+	Provider0       DecisionProvider
+	Provider1       DecisionProvider
+	DeckComposition map[string]int
+	BaseURL         string
+	Concurrency     int   // number of parallel game runners
+	RandomizeDecks  bool  // if true, vary deck composition per game
+	RandomSeed      int64 // seed for deck randomization (0 = auto)
 }
 
 // GameResultSummary is a lightweight result for aggregation.
@@ -62,8 +62,8 @@ type BatchGameResult struct {
 	Winner            int
 	Turns             int
 	Scores            [2]int
-	CardsPlayed       map[string]int       // card key -> count
-	PlayerCardsPlayed [2]map[string]int  // per player
+	CardsPlayed       map[string]int    // card key -> count
+	PlayerCardsPlayed [2]map[string]int // per player
 	DurationMs        int64
 }
 
@@ -165,10 +165,10 @@ func RunBatch(ctx context.Context, cfg BatchRunnerConfig) (*BatchMetrics, error)
 
 	// Aggregate
 	metrics := &BatchMetrics{
-		WinRates:        make(map[int]int),
-		CardPlayCounts:  make(map[string]int),
-		CardWinRates:    make(map[string]CardWinRate),
-		Timestamp:       time.Now().Format(time.RFC3339),
+		WinRates:       make(map[int]int),
+		CardPlayCounts: make(map[string]int),
+		CardWinRates:   make(map[string]CardWinRate),
+		Timestamp:      time.Now().Format(time.RFC3339),
 	}
 
 	var allScores []int
@@ -266,7 +266,7 @@ func runSingleGame(ctx context.Context, baseURL string, s *store.MemoryStore, ga
 	seed := game.SeedFromString(gid)
 	startEvent := game.Event{
 		Seq: 0, Type: game.EventGameStart, Player: -1, Detail: fmt.Sprintf("batch game %d", gameNum),
-		Payload: map[string]any{"shuffle_seed": fmt.Sprintf("%d", seed)},
+		Payload: map[string]any{"shuffle_seed": fmt.Sprintf("%d", seed), "deck": combinedDeck},
 	}
 	if err := s.AppendEvent(ctx, gid, startEvent); err != nil {
 		return nil, err
@@ -342,11 +342,11 @@ func computeScoreDist(scores []int) ScoreDist {
 	p90 := float64(scores[p90Idx])
 
 	return ScoreDist{
-		Min:     scores[0],
-		Max:     scores[len(scores)-1],
-		Mean:    mean,
-		Median:  median,
-		P90:     p90,
+		Min:    scores[0],
+		Max:    scores[len(scores)-1],
+		Mean:   mean,
+		Median: median,
+		P90:    p90,
 	}
 }
 

@@ -63,7 +63,6 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/decks/{id}/contacts", s.handleBuyContact)
 }
 
-
 // ─── Deck Handlers ───────────────────────────────────────────────────────────
 
 // GET /api/decks/{id} — Returns deck metadata including coins, collection, cards, contacts.
@@ -89,7 +88,7 @@ func (s *Server) handleGetDeck(w http.ResponseWriter, r *http.Request) {
 // Returns: { game_id: ..., deck_ids: [..., ...], player_ids: [..., ...] }
 func (s *Server) handleQuickstart(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	
+
 	// Create two players
 	p1, err := s.Store.GetOrCreatePlayer(ctx, "quickstart_p1", "pass")
 	if err != nil {
@@ -101,7 +100,7 @@ func (s *Server) handleQuickstart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "create player 2: "+err.Error())
 		return
 	}
-	
+
 	// Create two decks
 	d1, err := s.Store.CreateDeck(ctx, p1.ID, "Quickstart Deck 1")
 	if err != nil {
@@ -113,7 +112,7 @@ func (s *Server) handleQuickstart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "create deck 2: "+err.Error())
 		return
 	}
-	
+
 	// Add cards to decks
 	defaultCards := map[string]int{"farmer": 10, "knight": 10, "gardener": 2, "veteran": 2, "coach": 2, "red_ally": 2, "salvager": 2}
 	if err := s.Store.SaveDeckCards(ctx, d1.ID, defaultCards); err != nil {
@@ -124,7 +123,7 @@ func (s *Server) handleQuickstart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "save deck 2 cards: "+err.Error())
 		return
 	}
-	
+
 	// Create game with the two decks
 	deckIDs := [2]string{d1.ID, d2.ID}
 	var combinedDeck []string
@@ -140,13 +139,13 @@ func (s *Server) handleQuickstart(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	
+
 	gid, err := s.Store.CreateGameWithDeck(ctx, deckIDs, combinedDeck)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "create game: "+err.Error())
 		return
 	}
-	
+
 	// Emit game_start event
 	seed := game.SeedFromString(gid)
 	startEvent := game.Event{
@@ -156,6 +155,7 @@ func (s *Server) handleQuickstart(w http.ResponseWriter, r *http.Request) {
 		Detail: "game started",
 		Payload: map[string]any{
 			"shuffle_seed": strconv.FormatInt(seed, 10),
+			"deck":         combinedDeck,
 		},
 	}
 	if err := s.Store.AppendEvent(ctx, gid, startEvent); err != nil {
@@ -315,8 +315,9 @@ func loadState(ctx context.Context, st store.Store, gameID string) (*game.GameSt
 	}
 
 	var initial *game.GameState
-	if len(g.DeckKeys) > 0 {
-		initial = game.NewGameWithDeck(g.DeckKeys, seed)
+	deckKeys := game.DeckFromStart(events, g.DeckKeys)
+	if len(deckKeys) > 0 {
+		initial = game.NewGameWithDeck(deckKeys, seed)
 	} else {
 		initial = game.NewGame()
 	}
@@ -423,6 +424,7 @@ func (s *Server) handleCreateGame(w http.ResponseWriter, r *http.Request) {
 		Detail: "game started",
 		Payload: map[string]any{
 			"shuffle_seed": strconv.FormatInt(seed, 10),
+			"deck":         combinedDeck,
 		},
 	}
 	if err := s.Store.AppendEvent(r.Context(), gid, startEvent); err != nil {
@@ -516,8 +518,9 @@ func (s *Server) handlePostAction(w http.ResponseWriter, r *http.Request) {
 	gameID := r.PathValue("gameID")
 
 	var body struct {
-		Player  int                    `json:"player"`
-		Type    string                 `json:"type"`  // play_hand, end_turn, discard_hand_card
+		Player int `json:"player"`
+		// play_hand, end_turn, discard
+		Type    string                 `json:"type"`
 		Payload map[string]interface{} `json:"payload"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
@@ -525,11 +528,15 @@ func (s *Server) handlePostAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	eventType := game.GameEvent(body.Type)
-	switch eventType {
-	case game.EventPlayHand, game.EventTurnEnd, game.EventBeforeDiscard:
-		// valid
-	default:
+	// Map API event types to engine event types
+	apiToEngine := map[string]game.GameEvent{
+		"play_hand":         game.EventPlayHand,
+		"end_turn":          game.EventTurnEnd,
+		"discard":           game.EventDiscard,
+		"discard_hand_card": game.EventDiscard, // legacy alias
+	}
+	eventType, ok := apiToEngine[body.Type]
+	if !ok {
 		writeError(w, http.StatusBadRequest, "unknown event type: "+body.Type)
 		return
 	}
@@ -546,7 +553,7 @@ func (s *Server) handlePostAction(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "too many cards selected (max 5)")
 			return
 		}
-	case game.EventBeforeDiscard:
+	case game.EventDiscard:
 		handIdx := game.PayloadInt(body.Payload, "hand_index", -1)
 		if handIdx < 0 {
 			writeError(w, http.StatusBadRequest, "missing or invalid hand_index")
@@ -582,6 +589,19 @@ func (s *Server) handlePostAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Persist any game_over events from animation events to the event log
+	for _, ae := range animEvents {
+		if ae.Type == game.EventGameOver {
+			if err := s.Store.AppendEvent(r.Context(), gameID, ae); err != nil {
+				log.Printf("AppendEvent game_over: %v", err)
+			}
+		}
+	}
+
+	// Re-fetch note: replay derives Phase inline (handleTurnEnd sets
+	// PhaseGameOver), so initial.Phase below is already final — no
+	// separate derived-state pass needed.
+
 	// Game over side effects.
 	if initial.Phase == game.PhaseGameOver {
 		if err := s.Store.SetStatus(r.Context(), gameID, "finished"); err != nil {
@@ -602,7 +622,6 @@ func (s *Server) handlePostAction(w http.ResponseWriter, r *http.Request) {
 		Seq:    len(animEvents), // approximate, the actual seq is in the event
 	})
 }
-
 
 // ─── Preset Decks ────────────────────────────────────────────────────────────────
 
@@ -749,6 +768,7 @@ func (s *Server) handleQuickstartPreset(w http.ResponseWriter, r *http.Request) 
 		Detail: "game started",
 		Payload: map[string]any{
 			"shuffle_seed": strconv.FormatInt(seed, 10),
+			"deck":         combinedDeck,
 		},
 	}
 	if err := s.Store.AppendEvent(ctx, gid, startEvent); err != nil {
@@ -858,8 +878,8 @@ func (s *Server) handleSellCard(w http.ResponseWriter, r *http.Request) {
 
 	coins, _ := s.Store.GetDeckCoins(r.Context(), deckID)
 	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"coins_earned":     coinsEarned,
-		"coins_remaining":  coins,
+		"coins_earned":    coinsEarned,
+		"coins_remaining": coins,
 	})
 }
 

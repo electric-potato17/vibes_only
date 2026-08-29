@@ -88,7 +88,7 @@ func TestStubProvider_GameOver_OnlyEndTurn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Decide: %v", err)
 	}
-	if d.Type != "turn_end" {
+	if d.Type != "end_turn" {
 		t.Errorf("expected turn_end, got %s", d.Type)
 	}
 }
@@ -111,7 +111,7 @@ func TestStubProvider_EmptyHand_OnlyEndTurn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Decide: %v", err)
 	}
-	if d.Type != "turn_end" {
+	if d.Type != "end_turn" {
 		t.Errorf("expected turn_end with empty hand, got %s", d.Type)
 	}
 }

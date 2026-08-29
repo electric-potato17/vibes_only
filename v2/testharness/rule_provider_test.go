@@ -114,8 +114,8 @@ func TestRuleProvider_DiscardPreference(t *testing.T) {
 	}
 
 	// Should discard knight (preferred discard)
-	if decision.Type != "before_discard" {
-		t.Errorf("expected before_discard, got %s", decision.Type)
+	if decision.Type != "discard_hand_card" {
+		t.Errorf("expected discard, got %s", decision.Type)
 	}
 	if decision.Payload["hand_index"] != 1 {
 		t.Errorf("expected hand_index 1 (knight), got %v", decision.Payload["hand_index"])

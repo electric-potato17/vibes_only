@@ -19,20 +19,20 @@ const (
 // It is derived by replaying the EVENT LOG from the initial state.
 // It is never persisted — only the event log is.
 type GameState struct {
-	Phase                   Phase        `json:"phase"`
-	Turn                    int          `json:"turn"`
-	CurrentTurn             int          `json:"current_turn"` // which player (0 or 1) can act
-	Player                  [2]SideState `json:"player"`
-	DeckTotal               int          `json:"deck_total"`
-	DeckRemaining           int          `json:"deck_remaining"`
-	Deck                    *Deck        `json:"-"`
-	Discard                 []string     `json:"discard"` // card keys in discard pile
-	Ghosts                  []GhostEntry `json:"ghosts"`  // active ghost card effects
-	Winner                  int          `json:"winner"`  // -1 = none, 0 or 1 = winner index
-	seed                    int64        // shuffle seed, for deterministic replay
-	rng                     *XorShift64  `json:"-"` // deterministic RNG for card effects, seeded from seed
-	drawSeq                 int          // monotonically increasing, for deterministic card IDs
-	config                  GameConfig   // game rules config
+	Phase         Phase        `json:"phase"`
+	Turn          int          `json:"turn"`
+	CurrentTurn   int          `json:"current_turn"` // which player (0 or 1) can act
+	Player        [2]SideState `json:"player"`
+	DeckTotal     int          `json:"deck_total"`
+	DeckRemaining int          `json:"deck_remaining"`
+	Deck          *Deck        `json:"-"`
+	Discard       []string     `json:"discard"` // card keys in discard pile
+	Ghosts        []GhostEntry `json:"ghosts"`  // active ghost card effects
+	Winner        int          `json:"winner"`  // -1 = none, 0 or 1 = winner index
+	seed          int64        // shuffle seed, for deterministic replay
+	rng           *XorShift64  `json:"-"` // deterministic RNG for card effects, seeded from seed
+	drawSeq       int          // monotonically increasing, for deterministic card IDs
+	config        GameConfig   // game rules config
 	// processed is the highest event seq replayed. Lives here so replay
 	// cursor is co-located with the state it tracks. JSON-skip via tag.
 	processed int `json:"-"`
@@ -44,9 +44,48 @@ type GameState struct {
 
 // SideState holds one player's game state.
 type SideState struct {
-	Hand      []CardInstance `json:"hand"`
-	Board     []CardInstance `json:"board"`
-	Score     int            `json:"score"`
+	Hand  []CardInstance `json:"hand"`
+	Board []CardInstance `json:"board"`
+	Score int            `json:"score"`
+}
+
+// DeckFromStart returns the deck keys recorded in the game_start log event.
+// Old logs (created before the deck was included in the payload) fall back
+// to the store's GameMeta.DeckKeys. Both replay paths use this so the log
+// alone determines the deck whenever it is present — game_start + the
+// user's play/discard posts are then fully self-sufficient for replay.
+func DeckFromStart(events []Event, fallback []string) []string {
+	for _, ev := range events {
+		if ev.Type != EventGameStart {
+			continue
+		}
+		payload, ok := ev.Payload.(map[string]any)
+		if !ok {
+			break
+		}
+		raw, ok := payload["deck"]
+		if !ok {
+			break
+		}
+		switch d := raw.(type) {
+		case []string:
+			if len(d) > 0 {
+				return d
+			}
+		case []interface{}:
+			out := make([]string, 0, len(d))
+			for _, v := range d {
+				if s, ok := v.(string); ok {
+					out = append(out, s)
+				}
+			}
+			if len(out) > 0 {
+				return out
+			}
+		}
+		break
+	}
+	return fallback
 }
 
 // ─── GameState CRUD Methods (the ONLY way to mutate state) ───
@@ -251,8 +290,8 @@ func NewGameWithDeckConfig(deckKeys []string, seed int64, cfg GameConfig) *GameS
 	}
 	gs.Deck.Shuffle(seed)
 
-		// Initialize deterministic RNG for card effects
-		gs.rng = NewXorShift64(uint64(seed))
+	// Initialize deterministic RNG for card effects
+	gs.rng = NewXorShift64(uint64(seed))
 
 	for i := range gs.Player {
 		gs.Player[i] = SideState{
@@ -278,19 +317,19 @@ func NewGameWithDeckConfig(deckKeys []string, seed int64, cfg GameConfig) *GameS
 // Clone returns a deep copy of the game state.
 func (gs *GameState) Clone() *GameState {
 	c := &GameState{
-		Phase:       gs.Phase,
-		Turn:        gs.Turn,
-		CurrentTurn: gs.CurrentTurn,
-		Deck:           gs.Deck.Clone(),
-		DeckTotal:      gs.Deck.Total(),
-		DeckRemaining:  gs.Deck.Remaining(),
+		Phase:         gs.Phase,
+		Turn:          gs.Turn,
+		CurrentTurn:   gs.CurrentTurn,
+		Deck:          gs.Deck.Clone(),
+		DeckTotal:     gs.Deck.Total(),
+		DeckRemaining: gs.Deck.Remaining(),
 		Discard:       append([]string(nil), gs.Discard...),
 		Winner:        gs.Winner,
 		seed:          gs.seed,
 		drawSeq:       gs.drawSeq,
 		processed:     gs.processed,
 		config:        gs.config,
-		rng:          NewXorShift64(uint64(gs.seed)),
+		rng:           NewXorShift64(uint64(gs.seed)),
 	}
 
 	for i := range gs.Player {
@@ -333,4 +372,3 @@ func (gs *GameState) Summary() string {
 		gs.Deck.Remaining(),
 	)
 }
-

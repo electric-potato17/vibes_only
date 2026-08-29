@@ -447,8 +447,8 @@ func (s *PostgresStore) OpenPack(ctx context.Context, deckID, packType string) (
 		_, err = tx.Exec(ctx,
 			`UPDATE decks SET collection = jsonb_set(
 				COALESCE(collection, '{}'),
-				'{` + key + `}',
-				COALESCE((collection->>` + key + `)::int, 0) + 1
+				'{`+key+`}',
+				COALESCE((collection->>`+key+`)::int, 0) + 1
 			) WHERE id = $1`,
 			deckID,
 		)
@@ -512,8 +512,8 @@ func (s *PostgresStore) SellCard(ctx context.Context, deckID, cardKey string) (i
 		_, err = tx.Exec(ctx,
 			`UPDATE decks SET collection = jsonb_set(
 				collection,
-				'{` + cardKey + `}',
-				(collection->>` + cardKey + `)::int - 1
+				'{`+cardKey+`}',
+				(collection->>`+cardKey+`)::int - 1
 			) WHERE id = $1`,
 			deckID,
 		)
@@ -639,7 +639,12 @@ func (s *PostgresStore) ApplyAction(
 			}
 		}
 	}
-	initial = game.NewGameWithDeck(g.DeckKeys, seed)
+	deckKeys := game.DeckFromStart(events, g.DeckKeys)
+	if len(deckKeys) > 0 {
+		initial = game.NewGameWithDeck(deckKeys, seed)
+	} else {
+		initial = game.NewGame()
+	}
 	game.ProcessAll(initial, events)
 
 	// Validate the event
@@ -723,8 +728,8 @@ func (s *PostgresStore) executeBuyCardPostgres(ctx context.Context, tx pgx.Tx, d
 	_, err := tx.Exec(ctx,
 		`UPDATE decks SET collection = jsonb_set(
 			COALESCE(collection, '{}'),
-			'{` + card + `}',
-			COALESCE((collection->>` + card + `)::int, 0) + 1
+			'{`+card+`}',
+			COALESCE((collection->>`+card+`)::int, 0) + 1
 		) WHERE id = $1`,
 		deckID,
 	)
@@ -854,8 +859,8 @@ func (s *PostgresStore) executeBuyRarePostgres(ctx context.Context, tx pgx.Tx, d
 	_, err := tx.Exec(ctx,
 		`UPDATE decks SET collection = jsonb_set(
 			COALESCE(collection, '{}'),
-			'{` + card + `}',
-			COALESCE((collection->>` + card + `)::int, 0) + 1
+			'{`+card+`}',
+			COALESCE((collection->>`+card+`)::int, 0) + 1
 		) WHERE id = $1`,
 		deckID,
 	)
@@ -878,8 +883,8 @@ func (s *PostgresStore) executeBuyModifierPostgres(ctx context.Context, tx pgx.T
 	_, err := tx.Exec(ctx,
 		`UPDATE decks SET collection = jsonb_set(
 			COALESCE(collection, '{}'),
-			'{` + card + `}',
-			COALESCE((collection->>` + card + `)::int, 0) + 1
+			'{`+card+`}',
+			COALESCE((collection->>`+card+`)::int, 0) + 1
 		) WHERE id = $1`,
 		deckID,
 	)
@@ -902,8 +907,8 @@ func (s *PostgresStore) executeBuyMysteryPostgres(ctx context.Context, tx pgx.Tx
 	_, err := tx.Exec(ctx,
 		`UPDATE decks SET collection = jsonb_set(
 			COALESCE(collection, '{}'),
-			'{` + card + `}',
-			COALESCE((collection->>` + card + `)::int, 0) + 1
+			'{`+card+`}',
+			COALESCE((collection->>`+card+`)::int, 0) + 1
 		) WHERE id = $1`,
 		deckID,
 	)
@@ -941,8 +946,8 @@ func (s *PostgresStore) executeBuyPackPostgres(ctx context.Context, tx pgx.Tx, d
 		_, err := tx.Exec(ctx,
 			`UPDATE decks SET collection = jsonb_set(
 				COALESCE(collection, '{}'),
-				'{` + key + `}',
-				COALESCE((collection->>` + key + `)::int, 0) + 1
+				'{`+key+`}',
+				COALESCE((collection->>`+key+`)::int, 0) + 1
 			) WHERE id = $1`,
 			deckID,
 		)

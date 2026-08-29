@@ -83,15 +83,15 @@ Rules:
 
 RESPOND WITH ONLY A SINGLE JSON OBJECT (no markdown, no explanation):
 {
-  "type": "play_hand" | "before_discard" | "turn_end",
+  "type": "play_hand" | "discard_hand_card" | "end_turn",
   "hand_indices": [0, 1, 2]  // for play_hand: indices of cards to play
-  "hand_index": 0            // for before_discard: index to discard
+  "hand_index": 0            // for discard: index to discard
 }
 
 Examples:
 {"type": "play_hand", "hand_indices": [0, 1]}
-{"type": "before_discard", "hand_index": 2}
-{"type": "turn_end"}
+{"type": "discard_hand_card", "hand_index": 2}
+{"type": "end_turn"}
 
 Be brief: prioritize playing high-score cards (knight > farmer) and using red_ally chains when profitable.`
 
@@ -202,9 +202,9 @@ func (p *LLMProvider) Decide(ctx context.Context, view StateView) (Decision, err
 			return Decision{}, fmt.Errorf("play_hand requires hand_indices")
 		}
 		d.Payload = map[string]any{"hand_indices": action.HandIndices}
-	case "before_discard":
+	case "discard_hand_card":
 		d.Payload = map[string]any{"hand_index": action.HandIndex}
-	case "turn_end":
+	case "end_turn":
 		d.Payload = map[string]any{}
 	default:
 		return Decision{}, fmt.Errorf("unknown action type: %s", action.Type)

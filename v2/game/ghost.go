@@ -59,9 +59,9 @@ func TickGhosts(gs *GameState) []Event {
 			newGhosts = append(newGhosts, ghost)
 		} else {
 			anims = append(anims, Event{
-				Type:   "ghost_expired",
-				Player: ghost.Player,
-				Detail: ghost.CardKey + " ghost expired",
+				Type:    "ghost_expired",
+				Player:  ghost.Player,
+				Detail:  ghost.CardKey + " ghost expired",
 				Payload: map[string]any{"card_key": ghost.CardKey},
 			})
 		}

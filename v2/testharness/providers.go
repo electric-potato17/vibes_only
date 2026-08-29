@@ -42,7 +42,7 @@ func (s *StubProvider) Decide(ctx context.Context, view StateView) (Decision, er
 
 	// Always end turn if game is over (defensive).
 	if view.Phase == "game_over" {
-		return Decision{Turn: turn, Player: player, Type: "turn_end"}, nil
+		return Decision{Turn: turn, Player: player, Type: "end_turn"}, nil
 	}
 
 	roll := s.Rng.IntN(10)
@@ -52,7 +52,7 @@ func (s *StubProvider) Decide(ctx context.Context, view StateView) (Decision, er
 		return Decision{
 			Turn:    turn,
 			Player:  player,
-			Type:    "before_discard",
+			Type:    "discard_hand_card",
 			Payload: map[string]any{"hand_index": idx},
 		}, nil
 	case roll < 7 && len(you.Hand) > 0:
@@ -69,7 +69,7 @@ func (s *StubProvider) Decide(ctx context.Context, view StateView) (Decision, er
 			Payload: map[string]any{"hand_indices": indices},
 		}, nil
 	default:
-		return Decision{Turn: turn, Player: player, Type: "turn_end"}, nil
+		return Decision{Turn: turn, Player: player, Type: "end_turn"}, nil
 	}
 }
 
@@ -96,7 +96,7 @@ func (r *RuleProvider) Decide(ctx context.Context, view StateView) (Decision, er
 	player := view.CurrentTurn
 
 	if view.Phase == "game_over" {
-		return Decision{Turn: turn, Player: player, Type: "turn_end"}, nil
+		return Decision{Turn: turn, Player: player, Type: "end_turn"}, nil
 	}
 
 	// If hand is full-ish and we prefer discard, discard
@@ -106,7 +106,7 @@ func (r *RuleProvider) Decide(ctx context.Context, view StateView) (Decision, er
 			return Decision{
 				Turn:    turn,
 				Player:  player,
-				Type:    "before_discard",
+				Type:    "discard_hand_card",
 				Payload: map[string]any{"hand_index": idx},
 			}, nil
 		}
@@ -126,7 +126,7 @@ func (r *RuleProvider) Decide(ctx context.Context, view StateView) (Decision, er
 	}
 
 	// Default: end turn
-	return Decision{Turn: turn, Player: player, Type: "turn_end"}, nil
+	return Decision{Turn: turn, Player: player, Type: "end_turn"}, nil
 }
 
 func (r *RuleProvider) findCardsToPlay(you SideView) []int {
@@ -246,7 +246,7 @@ func (t *TempoProvider) Decide(ctx context.Context, view StateView) (Decision, e
 	player := view.CurrentTurn
 
 	if view.Phase == "game_over" {
-		return Decision{Turn: turn, Player: player, Type: "turn_end"}, nil
+		return Decision{Turn: turn, Player: player, Type: "end_turn"}, nil
 	}
 
 	// Prefer knights (high score, low duration)
@@ -279,7 +279,7 @@ func (t *TempoProvider) Decide(ctx context.Context, view StateView) (Decision, e
 		}
 		if idx >= 0 {
 			return Decision{
-				Turn: turn, Player: player, Type: "before_discard",
+				Turn: turn, Player: player, Type: "discard_hand_card",
 				Payload: map[string]any{"hand_index": idx},
 			}, nil
 		}
@@ -305,7 +305,7 @@ func (t *TempoProvider) Decide(ctx context.Context, view StateView) (Decision, e
 		}
 	}
 
-	return Decision{Turn: turn, Player: player, Type: "turn_end"}, nil
+	return Decision{Turn: turn, Player: player, Type: "end_turn"}, nil
 }
 
 // ─── ValueProvider ───────────────────────────────────────────────────────────────
@@ -329,7 +329,7 @@ func (v *ValueProvider) Decide(ctx context.Context, view StateView) (Decision, e
 	player := view.CurrentTurn
 
 	if view.Phase == "game_over" {
-		return Decision{Turn: turn, Player: player, Type: "turn_end"}, nil
+		return Decision{Turn: turn, Player: player, Type: "end_turn"}, nil
 	}
 
 	// Score cards by value: farmer=2, knight=3, veteran=2+discard, coach=1+draw
@@ -360,7 +360,7 @@ func (v *ValueProvider) Decide(ctx context.Context, view StateView) (Decision, e
 		}
 		if idx >= 0 {
 			return Decision{
-				Turn: turn, Player: player, Type: "before_discard",
+				Turn: turn, Player: player, Type: "discard_hand_card",
 				Payload: map[string]any{"hand_index": idx},
 			}, nil
 		}
@@ -387,7 +387,7 @@ func (v *ValueProvider) Decide(ctx context.Context, view StateView) (Decision, e
 		}
 	}
 
-	return Decision{Turn: turn, Player: player, Type: "turn_end"}, nil
+	return Decision{Turn: turn, Player: player, Type: "end_turn"}, nil
 }
 
 // ─── CardSynergyProvider ─────────────────────────────────────────────────────────
@@ -410,7 +410,7 @@ func (s *CardSynergyProvider) Decide(ctx context.Context, view StateView) (Decis
 	player := view.CurrentTurn
 
 	if view.Phase == "game_over" {
-		return Decision{Turn: turn, Player: player, Type: "turn_end"}, nil
+		return Decision{Turn: turn, Player: player, Type: "end_turn"}, nil
 	}
 
 	// Find all cards by type
@@ -492,10 +492,10 @@ func (s *CardSynergyProvider) Decide(ctx context.Context, view StateView) (Decis
 			}
 		}
 		return Decision{
-			Turn: turn, Player: player, Type: "before_discard",
+			Turn: turn, Player: player, Type: "discard_hand_card",
 			Payload: map[string]any{"hand_index": discardIdx},
 		}, nil
 	}
 
-	return Decision{Turn: turn, Player: player, Type: "turn_end"}, nil
+	return Decision{Turn: turn, Player: player, Type: "end_turn"}, nil
 }

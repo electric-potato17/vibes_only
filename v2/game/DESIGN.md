@@ -121,7 +121,7 @@ Each emitted event gets `UID = "{chainRoot}:{step}"` where `chainRoot` is the se
 | `before_card_played` | Card moving hand → board | red_ally |
 | `after_card_played` | Card on board | — *(reserved)* |
 | `after_hand_played` | After hand batch | — *(reserved)* |
-| `before_discard` | Card moving hand → discard | salvager |
+| `discard` | Card moving hand → discard | salvager |
 | `after_discard` | Post-discard notification | — *(reserved)* |
 | `card_discarded` | Card in discard pile | — *(animation only)* |
 | `card_drawn` | Card in hand | draw_witness |

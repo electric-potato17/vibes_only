@@ -46,7 +46,7 @@
     "score": 0,
     "duration": 5,
     "color": "",
-    "description": "Validation card — proves EventBeforeDiscard fires."
+    "description": "Validation card — proves EventDiscard fires."
   },
   "draw_witness": {
     "name": "Witness: Draw",

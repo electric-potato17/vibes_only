@@ -160,9 +160,9 @@ func init() {
 		}
 	})
 
-	// salvager: when any card is discarded, draw one. Validates EventBeforeDiscard
+	// salvager: when any card is discarded, draw one. Fires on the discard event.
 	// fires and that the draw itself chains (other cards can listen to EventDrawGained).
-	RegisterAction("salvager", EventBeforeDiscard, func(ev Event, gs *GameState, self CardRef) *Action {
+	RegisterAction("salvager", EventDiscard, func(ev Event, gs *GameState, self CardRef) *Action {
 		return &Action{
 			Type:    ActionDrawCard,
 			Player:  self.Player,
@@ -179,8 +179,8 @@ func init() {
 		return nil
 	})
 
-	// discard_witness: triggered on EventBeforeDiscard, no action.
-	RegisterAction("discard_witness", EventBeforeDiscard, func(ev Event, gs *GameState, self CardRef) *Action {
+	// discard_witness: triggered on discard event, no action.
+	RegisterAction("discard_witness", EventDiscard, func(ev Event, gs *GameState, self CardRef) *Action {
 		return nil
 	})
 
@@ -216,7 +216,7 @@ func init() {
 	})
 
 	// test_draw_on_discard: when any card is discarded, draw 2 cards.
-	RegisterAction("test_draw_on_discard", EventBeforeDiscard, func(ev Event, gs *GameState, self CardRef) *Action {
+	RegisterAction("test_draw_on_discard", EventDiscard, func(ev Event, gs *GameState, self CardRef) *Action {
 		return &Action{
 			Type:    ActionDrawCard,
 			Player:  self.Player,

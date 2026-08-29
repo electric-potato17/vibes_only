@@ -10,7 +10,7 @@ Every change must follow these principles. If a PR violates them, it will be rej
 var eventHandlers = map[GameEvent]EventHandler{
     EventPlayHand:      handlePlayHand,
     EventTurnEnd:       handleTurnEnd,
-    EventBeforeDiscard: handleBeforeDiscard,
+    EventDiscard: handleDiscard,
     EventTurnStart:     handleTurnStart,
 }
 
@@ -50,7 +50,7 @@ Add new `ActionType` constants. Implement in `applyAction` switch.
 Cards return `Action{Type: ActionNewThing, ...}`. Engine executes.
 
 ### 5. Core Mechanics = Event Handlers
-`play_hand`, `turn_end`, `before_discard`, `turn_start` are EventHandlers in the dispatch map — same as any other event. They emit sub-events (`card_played`, `turn_start`) that cards respond to.
+`play_hand`, `turn_end`, `discard`, `turn_start` are EventHandlers in the dispatch map — same as any other event. They emit sub-events (`card_played`, `turn_start`) that cards respond to.
 
 ### 6. Ghost System Is Pure Functions
 `game/ghost.go` — `RegisterGhost`, `ProcessGhosts`, `TickGhosts`. No engine coupling. Ghosts fire same `getCardAction→applyAction` path.

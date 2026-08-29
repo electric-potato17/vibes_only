@@ -21,7 +21,11 @@ func findCardInHand(state *GameState, player int, key string) int {
 // ── Card with no effects ──────────────────────────────────────────────────────
 
 func TestPlayHand_Knight_NoEffects(t *testing.T) {
-	state := NewGame()
+	bigDeck := make([]string, 0, 80)
+	for i := 0; i < 40; i++ {
+		bigDeck = append(bigDeck, "farmer", "knight")
+	}
+	state := NewGameWithDeck(bigDeck, 42)
 
 	// Find a knight in hand
 	idx := findCardInHand(state, 0, "knight")
@@ -153,7 +157,11 @@ func TestPlayHand_RedAlly_ChainTrigger(t *testing.T) {
 // ── Multiple cards in one hand ────────────────────────────────────────────────
 
 func TestPlayHand_MultipleCards(t *testing.T) {
-	state := NewGame()
+	bigDeck := make([]string, 0, 80)
+	for i := 0; i < 40; i++ {
+		bigDeck = append(bigDeck, "farmer", "knight")
+	}
+	state := NewGameWithDeck(bigDeck, 42)
 
 	// Find farmer and knight in hand
 	farmerIdx := findCardInHand(state, 0, "farmer")
@@ -210,9 +218,9 @@ func TestPlayHand_HandReorder(t *testing.T) {
 	// Play first card (which was originally last)
 	_ = ProcessAll(state, []Event{
 		{
-			Seq:     0,
-			Type:    EventPlayHand,
-			Player:  0,
+			Seq:    0,
+			Type:   EventPlayHand,
+			Player: 0,
 			Payload: map[string]any{
 				"hand_indices": []interface{}{0},
 				"hand_order":   handOrder,
@@ -307,6 +315,7 @@ func TestPlayHand_WinCondition(t *testing.T) {
 
 	t.Logf("State: %s", state.Summary())
 }
+
 // ── New Card Tests: gardener ────────────────────────────────────────────────
 
 func TestPlayHand_Gardener_TurnEndBoardCount(t *testing.T) {
@@ -456,13 +465,13 @@ func TestGhost_RegistersOnDiscard(t *testing.T) {
 	_ = ProcessAll(state, []Event{
 		{
 			Seq:     0,
-			Type:    EventBeforeDiscard,
+			Type:    EventDiscard,
 			Player:  0,
 			Payload: map[string]any{"hand_index": idx},
 		},
 	})
 
-	// Should have 3 ghosts registered (EventCardPlayed, EventTurnEnd, EventBeforeDiscard)
+	// Should have 3 ghosts registered (EventCardPlayed, EventTurnEnd, EventDiscard)
 	if len(state.Ghosts) != 5 {
 		t.Errorf("expected 5 ghosts, got %d", len(state.Ghosts))
 	}
@@ -492,7 +501,7 @@ func TestGhost_FiresOnMatchingEvent(t *testing.T) {
 	_ = ProcessAll(state, []Event{
 		{
 			Seq:     0,
-			Type:    EventBeforeDiscard,
+			Type:    EventDiscard,
 			Player:  0,
 			Payload: map[string]any{"hand_index": idx},
 		},
@@ -530,7 +539,12 @@ func TestGhost_FiresOnMatchingEvent(t *testing.T) {
 }
 
 func TestGhost_ExpiresAfterTurns(t *testing.T) {
-	state := NewGame()
+	// Use a larger deck so it doesn't exhaust with starting hands + test cards
+	bigDeck := make([]string, 0, 80)
+	for i := 0; i < 40; i++ {
+		bigDeck = append(bigDeck, "farmer", "knight")
+	}
+	state := NewGameWithDeck(bigDeck, 42)
 
 	// Add red_ally with duration 1 to hand, then discard
 	redAlly := CardInstance{Key: "red_ally", Duration: 1, ID: "test-red-ally-ghost-2"}
@@ -540,7 +554,7 @@ func TestGhost_ExpiresAfterTurns(t *testing.T) {
 	_ = ProcessAll(state, []Event{
 		{
 			Seq:     0,
-			Type:    EventBeforeDiscard,
+			Type:    EventDiscard,
 			Player:  0,
 			Payload: map[string]any{"hand_index": idx},
 		},
