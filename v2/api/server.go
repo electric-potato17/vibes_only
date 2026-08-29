@@ -45,6 +45,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/games/{gameID}/replay", s.handleReplay)
 	s.mux.HandleFunc("POST /api/games/{gameID}/action", s.handlePostAction)
 	// Deck-scoped shop & collection
+	s.mux.HandleFunc("GET /api/decks/{id}", s.handleGetDeck)
 	s.mux.HandleFunc("GET /api/decks/{id}/shop/catalog", s.handleShopCatalog)
 	s.mux.HandleFunc("POST /api/decks/{id}/shop/open-pack", s.handleOpenPack)
 	s.mux.HandleFunc("POST /api/decks/{id}/shop/sell", s.handleSellCard)
@@ -62,6 +63,26 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/decks/{id}/contacts", s.handleBuyContact)
 }
 
+
+// ─── Deck Handlers ───────────────────────────────────────────────────────────
+
+// GET /api/decks/{id} — Returns deck metadata including coins, collection, cards, contacts.
+func (s *Server) handleGetDeck(w http.ResponseWriter, r *http.Request) {
+	deckID := r.PathValue("id")
+	ctx := r.Context()
+
+	deck, err := s.Store.GetDeck(ctx, deckID)
+	if err != nil {
+		if err.Error() == "deck "+deckID+" not found" || err.Error() == "deck not found" {
+			writeError(w, http.StatusNotFound, "deck not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, deck)
+}
 
 // POST /api/quickstart - Creates a quick game with default decks.
 // No auth, no setup — just creates two players, two decks, starts a game.
