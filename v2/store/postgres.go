@@ -99,9 +99,9 @@ func (s *PostgresStore) GetDeck(ctx context.Context, deckID string) (*DeckMeta, 
 	var d DeckMeta
 	var cardsRaw, collectionRaw, contactsRaw, merchantRaw []byte
 	err := s.pool.QueryRow(ctx,
-		`SELECT id, player_id, name, cards, coins, collection, matchmaking_elo, contacts, merchant_visits, current_merchant, created_at, updated_at FROM decks WHERE id = $1`,
+		`SELECT id, player_id, name, enemy, cards, coins, collection, matchmaking_elo, contacts, merchant_visits, current_merchant, created_at, updated_at FROM decks WHERE id = $1`,
 		deckID,
-	).Scan(&d.ID, &d.PlayerID, &d.Name, &cardsRaw, &d.Coins, &collectionRaw, &d.MatchmakingElo, &contactsRaw, &d.MerchantVisits, &merchantRaw, &d.CreatedAt, &d.UpdatedAt)
+	).Scan(&d.ID, &d.PlayerID, &d.Name, &d.Enemy, &cardsRaw, &d.Coins, &collectionRaw, &d.MatchmakingElo, &contactsRaw, &d.MerchantVisits, &merchantRaw, &d.CreatedAt, &d.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("deck %s not found", deckID)
 	}
@@ -117,9 +117,20 @@ func (s *PostgresStore) GetDeck(ctx context.Context, deckID string) (*DeckMeta, 
 	return &d, nil
 }
 
+func (s *PostgresStore) SetDeckEnemy(ctx context.Context, deckID, enemy string) error {
+	_, err := s.pool.Exec(ctx,
+		`UPDATE decks SET enemy = $1, updated_at = now() WHERE id = $2`,
+		enemy, deckID,
+	)
+	if err != nil {
+		return fmt.Errorf("set deck enemy: %w", err)
+	}
+	return nil
+}
+
 func (s *PostgresStore) GetDecksForPlayer(ctx context.Context, playerID string) ([]*DeckMeta, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT id, player_id, name, cards, coins, collection, matchmaking_elo, contacts, merchant_visits, current_merchant, created_at, updated_at FROM decks WHERE player_id = $1`,
+		`SELECT id, player_id, name, enemy, cards, coins, collection, matchmaking_elo, contacts, merchant_visits, current_merchant, created_at, updated_at FROM decks WHERE player_id = $1`,
 		playerID,
 	)
 	if err != nil {
@@ -131,7 +142,7 @@ func (s *PostgresStore) GetDecksForPlayer(ctx context.Context, playerID string) 
 	for rows.Next() {
 		var d DeckMeta
 		var cardsRaw, collectionRaw, contactsRaw, merchantRaw []byte
-		if err := rows.Scan(&d.ID, &d.PlayerID, &d.Name, &cardsRaw, &d.Coins, &collectionRaw, &d.MatchmakingElo, &contactsRaw, &d.MerchantVisits, &merchantRaw, &d.CreatedAt, &d.UpdatedAt); err != nil {
+		if err := rows.Scan(&d.ID, &d.PlayerID, &d.Name, &d.Enemy, &cardsRaw, &d.Coins, &collectionRaw, &d.MatchmakingElo, &contactsRaw, &d.MerchantVisits, &merchantRaw, &d.CreatedAt, &d.UpdatedAt); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal(cardsRaw, &d.Cards)

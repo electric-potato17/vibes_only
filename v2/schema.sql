@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS decks (
     id              TEXT PRIMARY KEY,
     player_id       TEXT NOT NULL REFERENCES players(id) ON DELETE CASCADE,
     name            TEXT NOT NULL DEFAULT 'Default',
+    enemy           TEXT NOT NULL DEFAULT 'ai',    -- opponent kind this run plays (ai | static | …)
     cards           JSONB NOT NULL DEFAULT '{}',  -- card_key -> count (the deck list for games)
     coins           INT   NOT NULL DEFAULT 0,     -- this deck's currency
     collection      JSONB NOT NULL DEFAULT '{}',  -- card_key -> count (owned cards for this deck)
@@ -27,6 +28,9 @@ CREATE TABLE IF NOT EXISTS decks (
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Existing databases created before the enemy column existed.
+ALTER TABLE decks ADD COLUMN IF NOT EXISTS enemy TEXT NOT NULL DEFAULT 'ai';
 
 -- ── Games ────────────────────────────────────────────────────────────────────
 -- Minimal metadata. The actual game state lives in game_log.

@@ -44,7 +44,7 @@ func TestQuickstartRoundtrip(t *testing.T) {
 		}
 		json.NewEncoder(w).Encode(map[string]any{"game_id": "g42", "deck_ids": []string{"d1", "d2"}})
 	})
-	gid, deckIDs, err := c.Quickstart()
+	gid, deckIDs, err := c.Quickstart("ai", "random")
 	if err != nil || gid != "g42" {
 		t.Fatalf("Quickstart() = %q, %v; want g42, nil", gid, err)
 	}
@@ -142,28 +142,47 @@ func TestPresetsRoundtrip(t *testing.T) {
 	}
 }
 
-// TestQuickstartWithPresetRoundtrip: POST /api/quickstart/preset returns the game id.
-func TestQuickstartWithPresetRoundtrip(t *testing.T) {
+// TestLocalDecksRoundtrip: GET /api/local/decks decodes run summaries.
+func TestLocalDecksRoundtrip(t *testing.T) {
 	c, hits := stubServer(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/quickstart/preset" {
-			t.Errorf("path = %s, want /api/quickstart/preset", r.URL.Path)
+		if r.URL.Path != "/api/local/decks" {
+			t.Errorf("path = %s, want /api/local/decks", r.URL.Path)
 		}
-		if r.Method != http.MethodPost {
-			t.Errorf("method = %s, want POST", r.Method)
+		json.NewEncoder(w).Encode(map[string]any{"decks": []map[string]any{
+			{"id": "d1", "name": "Balanced Starter", "enemy": "static", "coins": 5, "matches_played": 2, "cards": 28, "created_at": "t1", "updated_at": "t2"},
+		}})
+	})
+	runs, err := c.LocalDecks()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 || runs[0].ID != "d1" || runs[0].Enemy != "static" || runs[0].MatchesPlayed != 2 {
+		t.Fatalf("runs = %+v, want one static run d1", runs)
+	}
+	if len(*hits) != 1 {
+		t.Fatalf("got %d requests, want 1", len(*hits))
+	}
+}
+
+// TestResumeDeckRoundtrip: POST /api/quickstart/resume sends deck_id.
+func TestResumeDeckRoundtrip(t *testing.T) {
+	c, hits := stubServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/quickstart/resume" {
+			t.Errorf("path = %s, want /api/quickstart/resume", r.URL.Path)
 		}
 		var body map[string]string
 		json.NewDecoder(r.Body).Decode(&body)
-		if body["preset_id"] != "starter_aggro" {
-			t.Errorf("body preset_id = %q, want starter_aggro", body["preset_id"])
+		if body["deck_id"] != "d-run" {
+			t.Errorf("body deck_id = %q, want d-run", body["deck_id"])
 		}
-		json.NewEncoder(w).Encode(map[string]any{"game_id": "g99", "deck_ids": []string{"d1", "d2"}})
+		json.NewEncoder(w).Encode(map[string]any{"game_id": "g99", "deck_ids": []string{"d-run", "d2"}})
 	})
-	gid, deckIDs, err := c.QuickstartWithPreset("starter_aggro")
+	gid, deckIDs, err := c.ResumeDeck("d-run")
 	if err != nil || gid != "g99" {
-		t.Fatalf("QuickstartWithPreset() = %q, %v; want g99, nil", gid, err)
+		t.Fatalf("ResumeDeck() = %q, %v; want g99, nil", gid, err)
 	}
-	if deckIDs[0] != "d1" || deckIDs[1] != "d2" {
-		t.Fatalf("deckIDs = %v, want [d1 d2]", deckIDs)
+	if deckIDs[0] != "d-run" || deckIDs[1] != "d2" {
+		t.Fatalf("deckIDs = %v, want [d-run d2]", deckIDs)
 	}
 	if len(*hits) != 1 {
 		t.Fatalf("got %d requests, want 1", len(*hits))
@@ -190,7 +209,7 @@ func TestErrorPaths(t *testing.T) {
 	if _, err := c.State("bad"); err == nil {
 		t.Error("garbage JSON should error")
 	}
-	if _, _, err := c.Quickstart(); err == nil {
+	if _, _, err := c.Quickstart("ai", "random"); err == nil {
 		t.Error("teapot should error")
 	}
 
@@ -216,11 +235,11 @@ func TestGetMerchantRoundtrip(t *testing.T) {
 			t.Errorf("method = %s, want GET", r.Method)
 		}
 		json.NewEncoder(w).Encode(map[string]any{
-			"deck_id":   "d1",
-			"type":      "peddler",
-			"name":      "Old Pete",
-			"dialogue":  "Cards for coin, friend!",
-			"seed":      12345,
+			"deck_id":  "d1",
+			"type":     "peddler",
+			"name":     "Old Pete",
+			"dialogue": "Cards for coin, friend!",
+			"seed":     12345,
 			"services": []any{
 				map[string]any{"type": "buy_card", "cost": 23, "description": "Random unit card"},
 				map[string]any{"type": "buy_pack", "cost": 50, "description": "Basic booster pack", "pack_type": "basic"},
@@ -270,8 +289,8 @@ func TestExecuteServiceRoundtrip(t *testing.T) {
 				},
 			},
 			"result": map[string]any{
-				"success":     true,
-				"message":     "Purchased farmer for 23💰",
+				"success":      true,
+				"message":      "Purchased farmer for 23💰",
 				"coins_change": -23,
 				"cards_gained": []string{"farmer"},
 			},

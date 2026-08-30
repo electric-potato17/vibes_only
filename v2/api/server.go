@@ -8,8 +8,10 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/phil/cardgame/v2/game"
 	"github.com/phil/cardgame/v2/store"
@@ -56,6 +58,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/quickstart", s.handleQuickstart)
 	s.mux.HandleFunc("GET /api/presets", s.handleGetPresets)
 	s.mux.HandleFunc("POST /api/quickstart/preset", s.handleQuickstartPreset)
+	s.mux.HandleFunc("GET /api/local/decks", s.handleLocalDecks)
+	s.mux.HandleFunc("POST /api/quickstart/resume", s.handleQuickstartResume)
 	// Street Merchant
 	s.mux.HandleFunc("GET /api/decks/{id}/merchant", s.handleGetMerchant)
 	s.mux.HandleFunc("POST /api/decks/{id}/merchant/service", s.handleMerchantService)
@@ -86,67 +90,233 @@ func (s *Server) handleGetDeck(w http.ResponseWriter, r *http.Request) {
 // POST /api/quickstart - Creates a quick game with default decks.
 // No auth, no setup — just creates two players, two decks, starts a game.
 // Returns: { game_id: ..., deck_ids: [..., ...], player_ids: [..., ...] }
+// quickstartBody is the optional body for POST /api/quickstart.
+// enemy defaults to "ai"; deck defaults to a random starter preset.
+type quickstartBody struct {
+	Enemy string `json:"enemy"` // ai | static (default ai)
+	Deck  string `json:"deck"`  // "" | "random" (default) | starter preset id
+}
+
+// POST /api/quickstart — create a fresh roguelite run: a new deck for the
+// local player (random starter deck unless a preset id is given), a mirror
+// bot deck, and an immediate game. Optional body {enemy, deck}.
 func (s *Server) handleQuickstart(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
-	// Create two players
-	p1, err := s.Store.GetOrCreatePlayer(ctx, "quickstart_p1", "pass")
+	var body quickstartBody
+	_ = decodeJSON(r, &body) // body optional; a decode failure just means defaults
+
+	enemy := normalizeEnemy(body.Enemy)
+	cards, name, err := resolveDeck(body.Deck)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "create player 1: "+err.Error())
-		return
-	}
-	p2, err := s.Store.GetOrCreatePlayer(ctx, "quickstart_p2", "pass")
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "create player 2: "+err.Error())
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
-	// Create two decks
-	d1, err := s.Store.CreateDeck(ctx, p1.ID, "Quickstart Deck 1")
+	p1, p2, err := s.localPlayers(ctx)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "create players: "+err.Error())
+		return
+	}
+
+	// Player 0's deck carries the run identity (enemy kind, coins, …).
+	d1, err := s.Store.CreateDeck(ctx, p1.ID, name)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "create deck 1: "+err.Error())
 		return
 	}
-	d2, err := s.Store.CreateDeck(ctx, p2.ID, "Quickstart Deck 2")
+	if err := s.Store.SetDeckEnemy(ctx, d1.ID, enemy); err != nil {
+		writeError(w, http.StatusInternalServerError, "set deck 1 enemy: "+err.Error())
+		return
+	}
+	if err := s.Store.SaveDeckCards(ctx, d1.ID, cards); err != nil {
+		writeError(w, http.StatusInternalServerError, "save deck 1 cards: "+err.Error())
+		return
+	}
+
+	// Bot deck mirrors the same cards.
+	d2, err := s.Store.CreateDeck(ctx, p2.ID, "Bot Deck")
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "create deck 2: "+err.Error())
 		return
 	}
-
-	// Add cards to decks
-	defaultCards := map[string]int{"farmer": 10, "knight": 10, "gardener": 2, "veteran": 2, "coach": 2, "red_ally": 2, "salvager": 2}
-	if err := s.Store.SaveDeckCards(ctx, d1.ID, defaultCards); err != nil {
-		writeError(w, http.StatusInternalServerError, "save deck 1 cards: "+err.Error())
-		return
-	}
-	if err := s.Store.SaveDeckCards(ctx, d2.ID, defaultCards); err != nil {
+	if err := s.Store.SaveDeckCards(ctx, d2.ID, cards); err != nil {
 		writeError(w, http.StatusInternalServerError, "save deck 2 cards: "+err.Error())
 		return
 	}
 
-	// Create game with the two decks
 	deckIDs := [2]string{d1.ID, d2.ID}
-	var combinedDeck []string
-	for _, did := range deckIDs {
-		deck, err := s.Store.GetDeck(ctx, did)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "get deck: "+err.Error())
-			return
-		}
-		for cardKey, count := range deck.Cards {
-			for i := 0; i < count; i++ {
-				combinedDeck = append(combinedDeck, cardKey)
-			}
-		}
-	}
-
-	gid, err := s.Store.CreateGameWithDeck(ctx, deckIDs, combinedDeck)
+	combined := append(deckToKeys(cards), deckToKeys(cards)...)
+	gid, err := s.Store.CreateGameWithDeck(ctx, deckIDs, combined)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "create game: "+err.Error())
 		return
 	}
+	emitGameStart(ctx, s.Store, gid, combined)
 
-	// Emit game_start event
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"game_id":  gid,
+		"deck_ids": []string{d1.ID, d2.ID},
+	})
+}
+
+// GET /api/local/decks — the runs the local player has started, newest first.
+// Each entry is a roguelite run (deck) with its enemy kind and progression.
+func (s *Server) handleLocalDecks(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+
+	p1, _, err := s.localPlayers(ctx)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "create player: "+err.Error())
+		return
+	}
+	decks, err := s.Store.GetDecksForPlayer(ctx, p1.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "list decks: "+err.Error())
+		return
+	}
+	sort.Slice(decks, func(i, j int) bool {
+		if decks[i].UpdatedAt != decks[j].UpdatedAt {
+			return decks[i].UpdatedAt > decks[j].UpdatedAt
+		}
+		return decks[i].CreatedAt > decks[j].CreatedAt
+	})
+
+	out := make([]map[string]any, 0, len(decks))
+	for _, d := range decks {
+		total := 0
+		for _, c := range d.Cards {
+			total += c
+		}
+		out = append(out, map[string]any{
+			"id":             d.ID,
+			"name":           d.Name,
+			"enemy":          d.Enemy,
+			"coins":          d.Coins,
+			"matches_played": d.MatchesPlayed,
+			"cards":          total,
+			"created_at":     d.CreatedAt,
+			"updated_at":     d.UpdatedAt,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"decks": out})
+}
+
+// POST /api/quickstart/resume — continue a started run: start a new game
+// with the run's deck (cards + enemy kind preserved) against a fresh bot deck.
+// Body: { "deck_id": "d-..." }
+func (s *Server) handleQuickstartResume(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		DeckID string `json:"deck_id"`
+	}
+	if err := decodeJSON(r, &body); err != nil || body.DeckID == "" {
+		writeError(w, http.StatusBadRequest, "deck_id required")
+		return
+	}
+
+	ctx := r.Context()
+	p1, p2, err := s.localPlayers(ctx)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "create players: "+err.Error())
+		return
+	}
+
+	deck, err := s.Store.GetDeck(ctx, body.DeckID)
+	if err != nil || deck.PlayerID != p1.ID {
+		writeError(w, http.StatusBadRequest, "unknown deck: "+body.DeckID)
+		return
+	}
+	enemy := deck.Enemy
+	if enemy == "" {
+		enemy = "ai" // decks created before the enemy column existed
+	}
+
+	// Opponent deck: a fresh random starter (resumed games don't mirror).
+	oppCards, _, err := resolveDeck("random")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "opponent deck: "+err.Error())
+		return
+	}
+	d2, err := s.Store.CreateDeck(ctx, p2.ID, "Bot Deck")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "create bot deck: "+err.Error())
+		return
+	}
+	if err := s.Store.SaveDeckCards(ctx, d2.ID, oppCards); err != nil {
+		writeError(w, http.StatusInternalServerError, "save bot deck: "+err.Error())
+		return
+	}
+
+	deckIDs := [2]string{deck.ID, d2.ID}
+	combined := append(deckToKeys(deck.Cards), deckToKeys(oppCards)...)
+	gid, err := s.Store.CreateGameWithDeck(ctx, deckIDs, combined)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "create game: "+err.Error())
+		return
+	}
+	emitGameStart(ctx, s.Store, gid, combined)
+
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"game_id":  gid,
+		"deck_ids": []string{deck.ID, d2.ID},
+	})
+}
+
+// normalizeEnemy maps an enemy selector to a known kind, defaulting to ai.
+func normalizeEnemy(e string) string {
+	if e == "static" {
+		return "static"
+	}
+	return "ai"
+}
+
+// resolveDeck turns a deck selector into card counts + a display name.
+// "" or "random" picks a random starter preset; otherwise the selector must
+// be a preset id from presetCatalog.
+func resolveDeck(sel string) (map[string]int, string, error) {
+	rng := game.NewXorShift64(uint64(time.Now().UnixNano()))
+	pick := func() PresetDeck {
+		return presetCatalog[rng.IntN(len(presetCatalog))]
+	}
+	if sel == "" || sel == "random" {
+		p := pick()
+		return p.Cards, p.Name, nil
+	}
+	for i := range presetCatalog {
+		if presetCatalog[i].ID == sel {
+			return presetCatalog[i].Cards, presetCatalog[i].Name, nil
+		}
+	}
+	return nil, "", errors.New("unknown deck: " + sel)
+}
+
+// localPlayers returns (creating if needed) the two players every
+// menu-driven flow uses: the local human and the bot.
+func (s *Server) localPlayers(ctx context.Context) (*store.Player, *store.Player, error) {
+	p1, err := s.Store.GetOrCreatePlayer(ctx, "quickstart_p1", "pass")
+	if err != nil {
+		return nil, nil, err
+	}
+	p2, err := s.Store.GetOrCreatePlayer(ctx, "quickstart_p2", "pass")
+	if err != nil {
+		return nil, nil, err
+	}
+	return p1, p2, nil
+}
+
+// deckToKeys expands a card map into one key per copy (the game deck pool).
+func deckToKeys(cards map[string]int) []string {
+	var out []string
+	for k, c := range cards {
+		for i := 0; i < c; i++ {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// emitGameStart appends the game_start seed event every new game needs.
+func emitGameStart(ctx context.Context, st store.Store, gid string, combinedDeck []string) {
 	seed := game.SeedFromString(gid)
 	startEvent := game.Event{
 		Seq:    0,
@@ -158,14 +328,9 @@ func (s *Server) handleQuickstart(w http.ResponseWriter, r *http.Request) {
 			"deck":         combinedDeck,
 		},
 	}
-	if err := s.Store.AppendEvent(ctx, gid, startEvent); err != nil {
+	if err := st.AppendEvent(ctx, gid, startEvent); err != nil {
 		log.Printf("AppendEvent: %v", err)
 	}
-
-	writeJSON(w, http.StatusCreated, map[string]any{
-		"game_id":  gid,
-		"deck_ids": []string{d1.ID, d2.ID},
-	})
 }
 
 // ─── Street Merchant Handlers ─────────────────────────────────────────────────
@@ -519,7 +684,7 @@ func (s *Server) handlePostAction(w http.ResponseWriter, r *http.Request) {
 
 	var body struct {
 		Player int `json:"player"`
-		// play_hand, end_turn, discard
+		// play_hand (main loop: 2-event model — only game_start + play_hand posted)
 		Type    string                 `json:"type"`
 		Payload map[string]interface{} `json:"payload"`
 	}
@@ -528,39 +693,35 @@ func (s *Server) handlePostAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Map API event types to engine event types
-	apiToEngine := map[string]game.GameEvent{
-		"play_hand":         game.EventPlayHand,
-		"end_turn":          game.EventTurnEnd,
-		"discard":           game.EventDiscard,
-		"discard_hand_card": game.EventDiscard, // legacy alias
-	}
-	eventType, ok := apiToEngine[body.Type]
-	if !ok {
-		writeError(w, http.StatusBadRequest, "unknown event type: "+body.Type)
+	// Map API event types to engine event types. The main game loop has exactly
+	// TWO user-posted events: game_start (via quickstart) and play_hand (which
+	// carries optional discards, held-card reorder, and played cards in order).
+	// end_turn is implicit (empty hand_indices = pass); discards ride in the
+	// same play_hand event. The legacy end_turn/discard types are NOT accepted
+	// here — the testharness runner translates them to play_hand (see
+	// testharness/runner.go).
+	eventType := game.EventPlayHand
+	if body.Type != "play_hand" {
+		writeError(w, http.StatusBadRequest, "unknown event type: "+body.Type+" (main loop uses only play_hand; pass = empty hand_indices)")
 		return
 	}
 
 	// Validate payload per event type
-	switch eventType {
-	case game.EventPlayHand:
-		indicesRaw, ok := body.Payload["hand_indices"].([]interface{})
-		if !ok {
-			writeError(w, http.StatusBadRequest, "missing or invalid hand_indices")
-			return
-		}
-		// Empty hand_indices is a VALID pass — play_hand alone signals end of
-		// turn (3-input model). Engine validatePlayHand already allows it.
-		if len(indicesRaw) > 5 {
-			writeError(w, http.StatusBadRequest, "too many cards selected (max 5)")
-			return
-		}
-	case game.EventDiscard:
-		handIdx := game.PayloadInt(body.Payload, "hand_index", -1)
-		if handIdx < 0 {
-			writeError(w, http.StatusBadRequest, "missing or invalid hand_index")
-			return
-		}
+	indicesRaw, ok := body.Payload["hand_indices"].([]interface{})
+	if !ok {
+		writeError(w, http.StatusBadRequest, "missing or invalid hand_indices")
+		return
+	}
+	// Empty hand_indices is a VALID pass — play_hand alone signals end of
+	// turn (2-input model: game_start / play_hand).
+	if len(indicesRaw) > 5 {
+		writeError(w, http.StatusBadRequest, "too many cards selected (max 5)")
+		return
+	}
+	// Optional discard_indices — indices into the pre-reorder hand, max 5.
+	if discRaw, ok := body.Payload["discard_indices"].([]interface{}); ok && len(discRaw) > 5 {
+		writeError(w, http.StatusBadRequest, "too many discards (max 5)")
+		return
 	}
 
 	// Build event directly (GameEvent types match API types 1:1)

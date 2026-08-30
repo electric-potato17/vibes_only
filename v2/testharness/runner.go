@@ -127,11 +127,35 @@ func cardsFromAPI(cs []apiCard) []CardView {
 }
 
 // Action posts a decision to the game. Returns the updated state's seq.
+// The main game loop uses exactly two event types (game_start / play_hand);
+// legacy provider decisions (end_turn, discard_hand_card, discard) are
+// translated here: end_turn → empty play_hand pass, discard → play_hand with
+// discard_indices. This keeps older LLM/rule providers working against the
+// simplified API without changing their Decide() contracts.
 func (c *Client) Action(ctx context.Context, gameID string, d Decision) (int, error) {
+	actionType := d.Type
+	payload := d.Payload
+	switch d.Type {
+	case "end_turn":
+		actionType = "play_hand"
+		payload = map[string]any{"hand_indices": []any{}}
+	case "discard", "discard_hand_card":
+		actionType = "play_hand"
+		handIdx := 0
+		if v, ok := d.Payload["hand_index"]; ok {
+			switch n := v.(type) {
+			case float64:
+				handIdx = int(n)
+			case int:
+				handIdx = n
+			}
+		}
+		payload = map[string]any{"hand_indices": []any{}, "discard_indices": []any{float64(handIdx)}}
+	}
 	body := map[string]any{
 		"player":  d.Player,
-		"type":    d.Type,
-		"payload": d.Payload,
+		"type":    actionType,
+		"payload": payload,
 	}
 	var buf []byte
 	var err error

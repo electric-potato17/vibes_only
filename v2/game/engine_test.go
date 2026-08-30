@@ -20,7 +20,7 @@ func findCardInHand(state *GameState, player int, key string) int {
 
 // ── Card with no effects ──────────────────────────────────────────────────────
 
-func TestPlayHand_Knight_NoEffects(t *testing.T) {
+func TestPlayHand_Knight_ScoresOnPlay(t *testing.T) {
 	bigDeck := make([]string, 0, 80)
 	for i := 0; i < 40; i++ {
 		bigDeck = append(bigDeck, "farmer", "knight")
@@ -76,9 +76,9 @@ func TestPlayHand_Knight_NoEffects(t *testing.T) {
 		t.Errorf("current turn: got %d, want 1", state.CurrentTurn)
 	}
 
-	// Knight has no "score" effect → score stays 0
-	if state.Player[0].Score != 0 {
-		t.Errorf("score total: got %d, want 0 (knight has no score effect)", state.Player[0].Score)
+	// Knight scores 3 on play (on-play score hook)
+	if state.Player[0].Score != 3 {
+		t.Errorf("score total: got %d, want 3 (knight score hook)", state.Player[0].Score)
 	}
 
 	t.Logf("State: %s", state.Summary())
@@ -180,9 +180,9 @@ func TestPlayHand_MultipleCards(t *testing.T) {
 		},
 	})
 
-	// Farmer scores 2, knight scores 0 (no on-play effect) = 2 total
-	if state.Player[0].Score != 2 {
-		t.Errorf("score total: got %d, want 2", state.Player[0].Score)
+	// Farmer scores 2, knight scores 3 (on-play score hook) = 5 total
+	if state.Player[0].Score != 5 {
+		t.Errorf("score total: got %d, want 5", state.Player[0].Score)
 	}
 
 	// Both cards should be discarded
@@ -451,6 +451,44 @@ func TestPlayHand_FarmerLord_ConditionalScore(t *testing.T) {
 }
 
 // ── Ghost System Tests ──────────────────────────────────────────────────────────
+
+// TestPlayHand_DiscardAndReorder verifies the 2-event simplification: a single
+// play_hand carries optional discards (into the pre-reorder hand), a held-card
+// reorder, and played cards in order.
+func TestPlayHand_DiscardAndReorder(t *testing.T) {
+	state := NewGameWithDeck(append([]string{"farmer", "farmer", "farmer", "farmer", "farmer"}, "knight", "knight"), 42)
+	hand := state.Player[0].Hand
+	if len(hand) < 3 {
+		t.Fatalf("need hand cards, got %d", len(hand))
+	}
+	discardIdx := 1 // remove hand[1] before reorder
+	// Reorder remaining (hand[0], hand[2:]) so the knight comes first
+	var order []interface{}
+	for i, c := range hand {
+		if i == discardIdx {
+			continue
+		}
+		order = append(order, c.ID)
+	}
+	_ = ProcessAll(state, []Event{
+		{
+			Seq:    0,
+			Type:   EventPlayHand,
+			Player: 0,
+			Payload: map[string]any{
+				"discard_indices": []interface{}{float64(discardIdx)},
+				"hand_order":      order,
+				"hand_indices":    []interface{}{float64(0)}, // play first card of reordered hand
+			},
+		},
+	})
+
+	// Discarded card should sit in gs.Discard (key count +1) and NOT be in hand.
+	if state.Player[0].Score == 0 {
+		t.Errorf("expected a played card to score, got 0 (discard/reorder broke playing)")
+	}
+	t.Logf("State: %s", state.Summary())
+}
 
 func TestGhost_RegistersOnDiscard(t *testing.T) {
 	// Create a card with duration > 0

@@ -10,9 +10,9 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/phil/cardgame/v2/api"
 	"github.com/phil/cardgame/v2/store"
+	tuiapi "github.com/phil/cardgame/v2/tui/api"
 	"github.com/phil/cardgame/v2/tui/app"
 	"github.com/phil/cardgame/v2/tui/harness"
-	tuiapi "github.com/phil/cardgame/v2/tui/api"
 )
 
 // keyCounter is a toy model that counts key messages and renders the count, so
@@ -59,11 +59,11 @@ func TestHarnessScript(t *testing.T) {
 	d := harness.NewDriver(a, 100, 30)
 	defer d.Kill()
 
-	// Wait for the preset menu, then select the first preset to start a game.
+	// Wait for the preset menu, then start a game vs AI.
 	if ok, s := d.Wait("▶", 8*time.Second); !ok {
 		t.Fatalf("no menu preset within 8s; screen:\n%s", s)
 	}
-	d.Keys("enter")
+	d.Keys("enter", "enter")
 
 	// Wait for first render with "YOUR TURN"
 	if ok, s := d.Wait("YOUR TURN", 5*time.Second); !ok {
@@ -106,11 +106,11 @@ func TestPlayLoopOpponentVisibleSelectionSurvives(t *testing.T) {
 	d := harness.NewDriver(a, 100, 30)
 	defer d.Kill()
 
-	// Start a game from the preset menu.
+	// Start a game: New Deck → pick AI opponent.
 	if ok, s := d.Wait("▶", 8*time.Second); !ok {
 		t.Fatalf("no menu preset within 8s; screen:\n%s", s)
 	}
-	d.Keys("enter")
+	d.Keys("enter", "enter")
 	if ok, s := d.Wait("YOUR TURN", 8*time.Second); !ok {
 		t.Fatalf("no YOUR TURN; screen:\n%s", s)
 	}
@@ -213,11 +213,11 @@ func TestReplayScrubScreen(t *testing.T) {
 	d := harness.NewDriver(a, 100, 30)
 	defer d.Kill()
 
-	// Wait for the preset menu, then select the first preset to start a game.
+	// Wait for the preset menu, then start a game (New Deck → AI).
 	if ok, s := d.Wait("▶", 8*time.Second); !ok {
 		t.Fatalf("no menu preset within 8s; screen:\n%s", s)
 	}
-	d.Keys("enter")
+	d.Keys("enter", "enter")
 
 	// Wait for first render
 	if ok, s := d.Wait("YOUR TURN", 5*time.Second); !ok {
@@ -259,13 +259,13 @@ func TestPlayLoop(t *testing.T) {
 	d := harness.NewDriver(a, 100, 30)
 	defer d.Kill()
 
-	// 1. Menu boots, presets visible.
+	// 1. Menu boots, boards visible.
 	if ok, s := d.Wait("▶", 8*time.Second); !ok {
 		t.Fatalf("no menu preset within 8s; screen:\n%s", s)
 	}
 
-	// Pick Aggro Rush (fast scoring) instead of the default Balanced Starter.
-	d.Keys("down", "enter")
+	// New Deck → pick AI opponent. BothSides spectates the whole game.
+	d.Keys("enter", "enter")
 
 	// 2. Game mode: YOUR TURN visible.
 	if ok, s := d.Wait("YOUR TURN", 5*time.Second); !ok {
@@ -273,8 +273,9 @@ func TestPlayLoop(t *testing.T) {
 	}
 
 	// 3-4. Both sides grind to game_over; App auto-transitions to shop.
-	if ok, s := d.Wait("🏪", 30*time.Second); !ok {
-		t.Fatalf("no shop within 30s; screen:\n%s", s)
+	// Random preset → variable match length; generous window for slow decks.
+	if ok, s := d.Wait("🏪", 90*time.Second); !ok {
+		t.Fatalf("no shop within 90s; screen:\n%s", s)
 	}
 
 	// 5. q exits shop back to the preset menu.

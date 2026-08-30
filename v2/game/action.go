@@ -41,3 +41,22 @@ func PayloadInt(payload interface{}, key string, def int) int {
 	}
 	return def
 }
+
+// payloadIntSlice extracts a []int from an event payload key that JSON-
+// unmarshals as []interface{}. Returns an empty slice if missing/malformed.
+func payloadIntSlice(payload map[string]any, key string) []int {
+	raw, ok := payload[key].([]interface{})
+	if !ok {
+		return nil
+	}
+	out := make([]int, 0, len(raw))
+	for _, v := range raw {
+		switch n := v.(type) {
+		case float64:
+			out = append(out, int(n))
+		case int:
+			out = append(out, n)
+		}
+	}
+	return out
+}

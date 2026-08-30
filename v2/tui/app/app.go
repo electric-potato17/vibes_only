@@ -46,6 +46,7 @@ type App struct {
 	cursor   int
 	sent     [2]bool
 	mover    Mover
+	moverSet bool // true when SetMover was called (test seam/spectate)
 	layout   *Layout
 	keys     *Keyboard
 	hand     *panel.Hand
@@ -58,8 +59,8 @@ type App struct {
 	started  bool
 	startErr error
 	toast    string
-	lastTurn int       // last merged CurrentTurn (bot-pace arming)
-	nextAct  time.Time // next auto-move time (bot-pace beat)
+	lastTurn int         // last merged CurrentTurn (bot-pace arming)
+	nextAct  time.Time   // next auto-move time (bot-pace beat)
 	anim     *panel.Anim // live float birth tracking (cursor at tail)
 }
 
@@ -118,7 +119,10 @@ func NewSpectator(client *api.Client) *App {
 }
 
 // SetMover overrides the injected opponent policy (test seam).
-func (a *App) SetMover(m Mover) { a.mover = m }
+func (a *App) SetMover(m Mover) {
+	a.mover = m
+	a.moverSet = true
+}
 
 // Init fetches the initial state or quickstarts a new game.
 // In menu mode, fetches presets instead.
@@ -126,8 +130,8 @@ func (app *App) Init() tea.Cmd {
 	if app.mode == "menu" {
 		return tea.Batch(
 			func() tea.Msg {
-				presets, err := app.client.Presets()
-				return menuLoadedMsg{presets: presets, err: err}
+				runs, err := app.client.LocalDecks()
+				return menuLoadedMsg{runs: runs, err: err}
 			},
 			nextTick(),
 		)
@@ -142,7 +146,7 @@ func (app *App) Init() tea.Cmd {
 			if app.GameID != "" {
 				resp, err = app.client.State(app.GameID)
 			} else {
-				gameID, deckIDs, err := app.client.Quickstart()
+				gameID, deckIDs, err := app.client.Quickstart("ai", "random")
 				if err != nil {
 					return pollDone{err: err}
 				}
@@ -157,8 +161,8 @@ func (app *App) Init() tea.Cmd {
 }
 
 type menuLoadedMsg struct {
-	presets []api.PresetDeck
-	err     error
+	runs []api.RunDeck
+	err  error
 }
 
 type shopLoadedMsg struct {
@@ -188,9 +192,9 @@ func (app *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case menuLoadedMsg:
 		m := app.menu.(*panel.Menu)
-		m.SetPresets(msg.presets, "")
+		m.SetDecks(msg.runs, "")
 		if msg.err != nil {
-			m.SetPresets(nil, msg.err.Error())
+			m.SetDecks(nil, msg.err.Error())
 		}
 
 	case shopLoadedMsg:
@@ -235,9 +239,16 @@ func (app *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			if a != nil {
 				switch a.Type {
-				case panel.MenuActionType:
-					presetID := a.Payload["preset_id"].(string)
-					return app, app.startGameWithPreset(presetID)
+				case panel.MenuEnemyPickAction:
+					// Opening the enemy picker is pure UI state; no network.
+					app.menu.(*panel.Menu).ShowEnemyPicker()
+				case panel.MenuNewDeckAction:
+					enemy := a.Payload["enemy"].(string)
+					return app, app.startNewDeck(enemy)
+				case panel.MenuResumeAction:
+					deckID := a.Payload["deck_id"].(string)
+					enemy := a.Payload["enemy"].(string)
+					return app, app.startResume(deckID, enemy)
 				case panel.ShopActionType:
 					return app, app.handleShopAction(a)
 				default:
@@ -421,18 +432,78 @@ func (app *App) loadShop() tea.Cmd {
 	}
 }
 
-// startGameWithPreset creates a new game using the selected preset.
-func (app *App) startGameWithPreset(presetID string) tea.Cmd {
+// startNewDeck creates a fresh run: a new deck vs the chosen enemy kind,
+// then loads the new game's state.
+func (app *App) startNewDeck(enemy string) tea.Cmd {
 	return func() tea.Msg {
-		gameID, deckIDs, err := app.client.QuickstartWithPreset(presetID)
+		gameID, deckIDs, err := app.client.Quickstart(enemy, "random")
 		if err != nil {
 			return pollDone{err: err}
 		}
 		app.GameID = gameID
 		app.DeckID = deckIDs[0] // human player is player 0
 		app.mode = "game"
+		if !app.moverSet {
+			app.SetMover(moverFor(enemy))
+		}
 		resp, err := app.client.State(app.GameID)
 		return pollDone{resp: resp, err: err}
+	}
+}
+
+// startResume continues a started run (its deck + enemy kind) in a new game.
+func (app *App) startResume(deckID, enemy string) tea.Cmd {
+	return func() tea.Msg {
+		gameID, deckIDs, err := app.client.ResumeDeck(deckID)
+		if err != nil {
+			return pollDone{err: err}
+		}
+		app.GameID = gameID
+		app.DeckID = deckIDs[0] // the run's deck stays the human deck
+		app.mode = "game"
+		if !app.moverSet {
+			app.SetMover(moverFor(enemy))
+		}
+		resp, err := app.client.State(app.GameID)
+		return pollDone{resp: resp, err: err}
+	}
+}
+
+// moverFor picks the opponent policy for a run's enemy kind: "static" is a
+// dummy that passes every turn; everything else gets the fighting AI bot.
+func moverFor(enemy string) Mover {
+	if enemy == panel.EnemyStatic {
+		return StaticMover()
+	}
+	return HumanMover()
+}
+
+// StaticMover only acts for player 1, and every bot turn is a pass — a
+// practice dummy that never plays cards.
+func StaticMover() Mover {
+	return func(g *api.GameState) (int, *api.Action) {
+		if isGameOver(g) {
+			return -1, nil
+		}
+		p := g.CurrentTurn
+		if p < 0 || p >= len(g.Player) {
+			return -1, nil
+		}
+		if p == 0 {
+			return -1, nil // human plays manually
+		}
+		return p, passAction()
+	}
+}
+
+// passAction is an empty play_hand — play_hand alone ends the turn (a pass).
+func passAction() *api.Action {
+	return &api.Action{
+		Type: "play_hand",
+		Payload: map[string]any{
+			"hand_indices": []int{},
+			"hand_order":   []string{},
+		},
 	}
 }
 

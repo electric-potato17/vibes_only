@@ -83,9 +83,9 @@ func TestFullGameFlow(t *testing.T) {
 	if len(state.Player[1].Board) != 0 {
 		t.Errorf("expected 0 cards on board (batch play), got %d", len(state.Player[1].Board))
 	}
-	// Farmer scores 2, knight scores 0 = 2
-	if state.Player[1].Score != 2 {
-		t.Errorf("expected score 2, got %d", state.Player[1].Score)
+	// Farmer scores 2, knight scores 3 = 5
+	if state.Player[1].Score != 5 {
+		t.Errorf("expected score 5, got %d", state.Player[1].Score)
 	}
 	// Turn should have ended, now player 0's turn again
 	if state.CurrentTurn != 0 {
@@ -107,13 +107,13 @@ func TestFullGameFlow(t *testing.T) {
 	if len(state.Player[0].Board) != 0 {
 		t.Errorf("expected 0 cards on board (batch play), got %d", len(state.Player[0].Board))
 	}
-	// Farmer scores 2, knight scores 0 = 2 more, total 4 for player 0
-	if state.Player[0].Score != 4 {
-		t.Errorf("expected score 4, got %d", state.Player[0].Score)
+	// Farmer scores 2, knight scores 3 = 5 more, total 7 for player 0
+	if state.Player[0].Score != 7 {
+		t.Errorf("expected score 7, got %d", state.Player[0].Score)
 	}
 
-	// 9. End turn (player 0 just played, so it's now player 1's turn - but we can end turn)
-	postAction(t, srv, gid, 1, "end_turn", map[string]interface{}{})
+	// 9. Pass (player 1's turn; empty play_hand = end turn in the 2-event model)
+	postAction(t, srv, gid, 1, "play_hand", map[string]interface{}{"hand_indices": []interface{}{}})
 
 	// 10. Verify results
 	state = getState(t, srv, gid)
@@ -150,11 +150,12 @@ func TestEmptyPlayHandPass(t *testing.T) {
 		t.Fatalf("want turn 1 P0, got turn=%d ct=%d", start.Turn, start.CurrentTurn)
 	}
 
-	// Empty hand_indices is a VALID pass (3-input model: play_hand alone ends
-	// the turn). The API shim used to reject len==0 ("missing or invalid
-	// hand_indices"), which blocked every pass and made the game unplayable —
-	// the TUI pass key could never flip to the bot. The key itself must be
-	// present (empty array = pass) to match engine validation.
+	// Empty hand_indices is a VALID pass (2-input model: game_start / play_hand;
+	// play_hand alone ends the turn — there is no separate end_turn). The API
+	// shim used to reject len==0 ("missing or invalid hand_indices"), which
+	// blocked every pass and made the game unplayable — the TUI pass key could
+	// never flip to the bot. The key itself must be present (empty array = pass)
+	// to match engine validation.
 	postAction(t, srv, gid, 0, "play_hand", map[string]interface{}{
 		"hand_indices": []interface{}{},
 	})
@@ -192,13 +193,13 @@ func TestReplayEndpoint(t *testing.T) {
 	state = getState(t, srv, gid)
 	farmerIdx = findCard(state, 1, "farmer")
 	postAction(t, srv, gid, 1, "play_hand", map[string]interface{}{"hand_indices": []interface{}{float64(farmerIdx)}})
-	postAction(t, srv, gid, 0, "end_turn", map[string]interface{}{})
+	postAction(t, srv, gid, 0, "play_hand", map[string]interface{}{"hand_indices": []interface{}{}})
 
 	// Replay from seq 0
 	replay := getReplay(t, srv, gid, 0)
-	// game_start + p0 play_hand + p1 play_hand + p0 end_turn = 4 events
+	// game_start + p0 play_hand + p1 play_hand + p0 play_hand(pass) = 4 events
 	if replay["seq"] != float64(4) {
-		t.Errorf("expected seq=4 (game_start + p0 play_hand + p1 play_hand + p0 end_turn), got %v", replay["seq"])
+		t.Errorf("expected seq=4 (game_start + p0 play_hand + p1 play_hand + p0 pass), got %v", replay["seq"])
 	}
 	events := replay["events"].([]interface{})
 	if len(events) < 2 {
@@ -426,8 +427,8 @@ func getState(t *testing.T, srv *Server, gameID string) *game.GameState {
 
 func postAction(t *testing.T, srv *Server, gameID string, player int, actionType string, payload map[string]interface{}) {
 	body := map[string]interface{}{
-		"player": player,
-		"type":   actionType,
+		"player":  player,
+		"type":    actionType,
 		"payload": payload,
 	}
 	buf := new(bytes.Buffer)
@@ -444,8 +445,8 @@ func postAction(t *testing.T, srv *Server, gameID string, player int, actionType
 
 func postActionRaw(t *testing.T, srv *Server, gameID string, player int, actionType string, payload map[string]interface{}) map[string]interface{} {
 	body := map[string]interface{}{
-		"player": player,
-		"type":   actionType,
+		"player":  player,
+		"type":    actionType,
 		"payload": payload,
 	}
 	buf := new(bytes.Buffer)
@@ -680,5 +681,155 @@ func TestQuickstartPresetInvalid(t *testing.T) {
 	srv.ServeHTTP(w, req)
 	if w.Code != 400 {
 		t.Errorf("expected 400 for unknown preset, got %d", w.Code)
+	}
+}
+
+func TestQuickstartEnemyAndDeck(t *testing.T) {
+	st := store.NewMemoryStore()
+	srv := NewServer(st)
+
+	post := func(body string) (*httptest.ResponseRecorder, struct {
+		GameID  string   `json:"game_id"`
+		DeckIDs []string `json:"deck_ids"`
+	}) {
+		req := httptest.NewRequest("POST", "/api/quickstart", bytes.NewBufferString(body))
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, req)
+		var out struct {
+			GameID  string   `json:"game_id"`
+			DeckIDs []string `json:"deck_ids"`
+		}
+		json.NewDecoder(w.Body).Decode(&out)
+		return w, out
+	}
+
+	// Default (no body): enemy ai, a random preset deck.
+	w, out := post("{}")
+	if w.Code != 201 {
+		t.Fatalf("default quickstart: %s", w.Body.String())
+	}
+	if out.GameID == "" || len(out.DeckIDs) != 2 {
+		t.Fatalf("default quickstart bad resp: %+v", out)
+	}
+	st1, _ := st.GetDeck(context.Background(), out.DeckIDs[0])
+	if st1.Enemy != "ai" {
+		t.Errorf("default deck enemy = %q, want ai", st1.Enemy)
+	}
+	if len(st1.Cards) == 0 {
+		t.Errorf("default deck has no cards: %+v", st1.Cards)
+	}
+
+	// Static enemy favored over ai; explicit preset id honored.
+	w, out = post(`{"enemy":"static","deck":"starter_aggro"}`)
+	if w.Code != 201 {
+		t.Fatalf("static quickstart: %s", w.Body.String())
+	}
+	st2, _ := st.GetDeck(context.Background(), out.DeckIDs[0])
+	if st2.Enemy != "static" {
+		t.Errorf("deck enemy = %q, want static", st2.Enemy)
+	}
+	if st2.Cards["knight"] != 12 {
+		t.Errorf("starter_aggro knights = %d, want 12", st2.Cards["knight"])
+	}
+
+	// Unknown deck selector rejected.
+	w, _ = post(`{"deck":"nope"}`)
+	if w.Code != 400 {
+		t.Errorf("unknown deck: expected 400, got %d", w.Code)
+	}
+}
+
+func TestLocalDecksAndResume(t *testing.T) {
+	st := store.NewMemoryStore()
+	srv := NewServer(st)
+
+	// No runs yet → empty list.
+	req := httptest.NewRequest("GET", "/api/local/decks", nil)
+	w := httptest.NewRecorder()
+	srv.ServeHTTP(w, req)
+	if w.Code != 200 {
+		t.Fatalf("local decks: %s", w.Body.String())
+	}
+	var list struct {
+		Decks []struct {
+			ID    string `json:"id"`
+			Enemy string `json:"enemy"`
+			Name  string `json:"name"`
+			Coins int    `json:"coins"`
+			Cards int    `json:"cards"`
+		} `json:"decks"`
+	}
+	json.NewDecoder(w.Body).Decode(&list)
+	if len(list.Decks) != 0 {
+		t.Fatalf("fresh store: got %d decks, want 0", len(list.Decks))
+	}
+
+	// Start two runs (one static, one ai).
+	post := func(body string) struct {
+		GameID  string   `json:"game_id"`
+		DeckIDs []string `json:"deck_ids"`
+	} {
+		req := httptest.NewRequest("POST", "/api/quickstart", bytes.NewBufferString(body))
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, req)
+		var out struct {
+			GameID  string   `json:"game_id"`
+			DeckIDs []string `json:"deck_ids"`
+		}
+		json.NewDecoder(w.Body).Decode(&out)
+		return out
+	}
+	runStatic := post(`{"enemy":"static"}`)
+	post(`{"enemy":"ai"}`)
+
+	// Local decks: 2 runs, newest first.
+	req = httptest.NewRequest("GET", "/api/local/decks", nil)
+	w = httptest.NewRecorder()
+	srv.ServeHTTP(w, req)
+	json.NewDecoder(w.Body).Decode(&list)
+	if len(list.Decks) != 2 {
+		t.Fatalf("got %d decks, want 2 (%s)", len(list.Decks), w.Body.String())
+	}
+	if list.Decks[0].Enemy != "ai" || list.Decks[1].Enemy != "static" {
+		t.Errorf("order/enemy wrong: %+v", list.Decks)
+	}
+	if list.Decks[1].Cards == 0 {
+		t.Errorf("run card count missing: %+v", list.Decks[1])
+	}
+
+	// Resume the static run: same deck id first, fresh game, enemy preserved.
+	body := map[string]string{"deck_id": runStatic.DeckIDs[0]}
+	buf := new(bytes.Buffer)
+	json.NewEncoder(buf).Encode(body)
+	req = httptest.NewRequest("POST", "/api/quickstart/resume", buf)
+	w = httptest.NewRecorder()
+	srv.ServeHTTP(w, req)
+	if w.Code != 201 {
+		t.Fatalf("resume: %s", w.Body.String())
+	}
+	var resumed struct {
+		GameID  string   `json:"game_id"`
+		DeckIDs []string `json:"deck_ids"`
+	}
+	json.NewDecoder(w.Body).Decode(&resumed)
+	if resumed.DeckIDs[0] != runStatic.DeckIDs[0] {
+		t.Errorf("resumed deck = %s, want %s (run deck reused)", resumed.DeckIDs[0], runStatic.DeckIDs[0])
+	}
+	if resumed.GameID == "" || len(resumed.DeckIDs) != 2 {
+		t.Errorf("bad resume resp: %+v", resumed)
+	}
+	state := getState(t, srv, resumed.GameID)
+	if state == nil {
+		t.Fatal("resumed game has no state")
+	}
+
+	// Resume with unknown deck → 400.
+	buf2 := new(bytes.Buffer)
+	json.NewEncoder(buf2).Encode(map[string]string{"deck_id": "nope"})
+	req = httptest.NewRequest("POST", "/api/quickstart/resume", buf2)
+	w = httptest.NewRecorder()
+	srv.ServeHTTP(w, req)
+	if w.Code != 400 {
+		t.Errorf("resume unknown deck: expected 400, got %d", w.Code)
 	}
 }

@@ -135,6 +135,25 @@ func init() {
 		}
 	})
 
+	// knight: brave warrior — base score IS the payoff. Without this hook,
+	// knights never enter the score pipeline (aggro/modifier decks are
+	// knight-heavy and would grind forever without reaching the threshold).
+	RegisterAction("knight", EventCardPlayed, func(ev Event, gs *GameState, self CardRef) *Action {
+		card := gs.getCard(self)
+		if card == nil || card.Key != "knight" {
+			return nil
+		}
+		score := card.Score()
+		if score == 0 {
+			return nil
+		}
+		return &Action{
+			Type:    ActionAddScore,
+			Player:  self.Player,
+			Payload: map[string]any{"amount": score},
+		}
+	})
+
 	// red_ally: when ANY card is played, gain 1 score. Chain-trigger test —
 	// the ActionAddScore emits EventScoreGained, which other red_ally copies
 	// can listen to, demonstrating multi-step chain responses.

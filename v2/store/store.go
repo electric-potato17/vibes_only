@@ -26,6 +26,11 @@ type Store interface {
 	// CreateDeck creates a new deck for a player.
 	CreateDeck(ctx context.Context, playerID, name string) (*DeckMeta, error)
 
+	// SetDeckEnemy records the kind of opponent this run plays against
+	// ("ai", "static", …). Defaults to "ai" for decks created before the
+	// column existed.
+	SetDeckEnemy(ctx context.Context, deckID, enemy string) error
+
 	// GetDeck returns a deck by ID.
 	GetDeck(ctx context.Context, deckID string) (*DeckMeta, error)
 
@@ -130,6 +135,7 @@ type DeckMeta struct {
 	ID              string         `json:"id"`
 	PlayerID        string         `json:"player_id"`
 	Name            string         `json:"name"`
+	Enemy           string         `json:"enemy"`              // opponent kind this run plays ("ai"|"static")
 	Cards           Deck           `json:"cards"`              // the deck list for games
 	Coins           int            `json:"coins"`              // this deck's currency
 	Collection      map[string]int `json:"collection"`         // owned cards for this deck

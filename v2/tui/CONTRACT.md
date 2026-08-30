@@ -309,6 +309,25 @@ feature's internals; shared knowledge goes through pure functions both call.
 pump decides when to call). One of the three behavioral units, but its
 contract is boring on purpose.
 
+**Main game loop = TWO posted events** (decided with engine):
+
+- `game_start` — via `POST /api/quickstart` (new deck / resume).
+- `play_hand` — via `POST /api/games/{id}/action` with
+  `payload: { hand_indices, hand_order?, discard_indices? }`:
+  1. `discard_indices` (optional): indices into the CURRENT hand, discarded
+     before any reorder.
+  2. `hand_order` (optional): desired full-hand order by card ID; unlisted
+     cards keep relative order and are appended (partial lists never destroy
+     the hand).
+  3. `hand_indices`: cards to play, indexed into the post-discard,
+     post-reorder hand, in play order. Empty = pass — there is NO separate
+     `end_turn` or `discard` event type.
+
+Legacy `end_turn` / `discard_hand_card` provider decisions are translated to
+`play_hand` by the testharness runner; the API itself rejects them.
+`play_hand` also carries the legacy `EventDiscard`/`EventTurnEnd` triggers
+internally (ghosts etc.) — the engine derives them, clients never post them.
+
 ## `carddb` — static metadata
 
 Loads `card_data.json`; exposes `Name / Icon / Score / Color / Description /

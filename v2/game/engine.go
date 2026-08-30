@@ -163,23 +163,64 @@ func processEvent(gs *GameState, ev Event) []Event {
 
 // ─── Core Event Handlers ──────────────────────────────────────────────────────────
 
-// handlePlayHand processes batch hand play.
+// handlePlayHand processes a turn's play input: optional discards, held-card
+// reorder, then played cards in order. This is the ONLY user-posted game event
+// besides game_start — end_turn is implicit (empty hand_indices = pass) and
+// discards ride along in the same event ("Discard → reorder → play").
 func handlePlayHand(gs *GameState, ev Event) []Event {
 	var anims []Event
 	payload, _ := ev.Payload.(map[string]any)
 
-	// Hand reorder
+	// Step 1: Discards (optional). Indices are into the CURRENT hand, before
+	// any reorder. Each discarded card leaves the hand and enters the discard
+	// pile with standard ghost registration + EventDiscard card triggers.
+	discards := payloadIntSlice(payload, "discard_indices")
+	if len(discards) > 0 {
+		for _, idx := range discards {
+			if idx < 0 || idx >= len(gs.Player[ev.Player].Hand) {
+				continue
+			}
+			card := gs.DiscardHandCard(ev.Player, idx)
+			anims = append(anims, Event{
+				Type:   "card_discarded",
+				CardID: card.ID,
+				Player: ev.Player,
+				Detail: card.Name(),
+			})
+			if card.Duration > 0 {
+				RegisterGhost(gs, card.Key, ev.Player, card.Duration, EventCardPlayed)
+				RegisterGhost(gs, card.Key, ev.Player, card.Duration, EventTurnEnd)
+				RegisterGhost(gs, card.Key, ev.Player, card.Duration, EventDiscard)
+				RegisterGhost(gs, card.Key, ev.Player, card.Duration, EventOpponentCardPlayed)
+				RegisterGhost(gs, card.Key, ev.Player, card.Duration, EventTurnStart)
+			}
+		}
+		// EventDiscard card triggers (e.g. salvager) fire once after all
+		// discards, mirroring the legacy handleDiscard behavior.
+		anims = append(anims, runCardTriggers(gs, ev, collectAllCards(gs), 0, map[GameEvent]bool{EventDiscard: true})...)
+	}
+
+	// Step 2: Hand reorder (optional). "hand_order" lists the desired full
+	// hand order by card ID; any cards not listed keep their relative order
+	// and are appended, so partial lists never destroy the hand.
 	if orderRaw, ok := payload["hand_order"]; ok {
 		if orderSlice, ok := orderRaw.([]interface{}); ok {
 			hand := gs.Player[ev.Player].Hand
-			newHand := make([]CardInstance, len(orderSlice))
-			for i, idRaw := range orderSlice {
+			newHand := make([]CardInstance, 0, len(hand))
+			placed := make(map[string]bool, len(hand))
+			for _, idRaw := range orderSlice {
 				idStr, _ := idRaw.(string)
 				for _, c := range hand {
-					if c.ID == idStr {
-						newHand[i] = c
+					if c.ID == idStr && !placed[c.ID] {
+						newHand = append(newHand, c)
+						placed[c.ID] = true
 						break
 					}
+				}
+			}
+			for _, c := range hand {
+				if !placed[c.ID] {
+					newHand = append(newHand, c)
 				}
 			}
 			gs.Player[ev.Player].Hand = newHand
@@ -191,7 +232,8 @@ func handlePlayHand(gs *GameState, ev Event) []Event {
 		}
 	}
 
-	// Collect cards to play
+	// Step 3: Collect cards to play. Indices are into the POST-discard,
+	// POST-reorder hand, in play order.
 	indicesRaw, _ := payload["hand_indices"].([]interface{})
 	var handIndices []int
 	for _, v := range indicesRaw {
@@ -202,6 +244,7 @@ func handlePlayHand(gs *GameState, ev Event) []Event {
 			handIndices = append(handIndices, n)
 		}
 	}
+
 
 	hand := gs.Player[ev.Player].Hand
 	var cardsToPlay []CardInstance
@@ -751,9 +794,31 @@ func validatePlayHand(s *GameState, ev Event) error {
 		return ErrInvalidHandIndex
 	}
 	// Empty play_hand is a valid pass — play_hand alone signals end of turn
-	// (3-input model: start / discard / play). No separate user end_turn.
+	// (2-input model: game_start / play_hand; discards ride in play_hand).
+	// No separate user end_turn or discard event.
 	if len(indicesRaw) > s.config.MaxPlayPerTurn {
 		return ErrTooManyCards
+	}
+	// Discards are optional; each must be a valid index into the CURRENT hand
+	// (indices are resolved before any hand_order reorder).
+	if discRaw, ok := payload["discard_indices"].([]interface{}); ok {
+		if len(discRaw) > len(side.Hand) {
+			return ErrInvalidHandIndex
+		}
+		for _, v := range discRaw {
+			var idx int
+			switch n := v.(type) {
+			case float64:
+				idx = int(n)
+			case int:
+				idx = n
+			default:
+				return ErrInvalidHandIndex
+			}
+			if idx < 0 || idx >= len(side.Hand) {
+				return ErrInvalidHandIndex
+			}
+		}
 	}
 	var handIndices []int
 	for _, v := range indicesRaw {

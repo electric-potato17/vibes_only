@@ -46,12 +46,12 @@ type Side struct {
 }
 
 type Card struct {
-	ID            string `json:"id"`
-	Key           string `json:"key"`
-	Duration      int    `json:"duration"`
-	TmpScore      int    `json:"tmp_score"`
-	Color         string `json:"color"`
-	DisplayOrder  int    `json:"-"` // local only; not sent to server
+	ID           string `json:"id"`
+	Key          string `json:"key"`
+	Duration     int    `json:"duration"`
+	TmpScore     int    `json:"tmp_score"`
+	Color        string `json:"color"`
+	DisplayOrder int    `json:"-"` // local only; not sent to server
 }
 
 type Event struct {
@@ -102,16 +102,16 @@ func (c *Client) post(path string, body, out any) error {
 	return nil
 }
 
-// Quickstart hits POST /api/quickstart, which atomically creates two players,
-// two decks (with the default roster), starts a game, and emits the
-// game_start event. Returns the new game ID and deck IDs — the only game-creation flow
-// the TUI needs; the server owns deck/player setup.
-func (c *Client) Quickstart() (string, [2]string, error) {
+// Quickstart hits POST /api/quickstart, which creates a fresh roguelite run
+// (new deck + bot mirror deck) and starts a game. enemy is the opponent kind
+// ("ai"|"static"); deck is a deck selector (""|"random" for a random
+// starter, or a specific preset id). Returns the new game ID and deck IDs.
+func (c *Client) Quickstart(enemy, deck string) (string, [2]string, error) {
 	var out struct {
 		GameID  string   `json:"game_id"`
 		DeckIDs []string `json:"deck_ids"`
 	}
-	if err := c.post("/api/quickstart", nil, &out); err != nil {
+	if err := c.post("/api/quickstart", map[string]string{"enemy": enemy, "deck": deck}, &out); err != nil {
 		return "", [2]string{}, err
 	}
 	var deckIDs [2]string
@@ -122,12 +122,34 @@ func (c *Client) Quickstart() (string, [2]string, error) {
 	return out.GameID, deckIDs, nil
 }
 
-// PresetDeck is a starter deck configuration from the server.
-type PresetDeck struct {
-	ID          string         `json:"id"`
-	Name        string         `json:"name"`
-	Description string         `json:"description"`
-	Cards       map[string]int `json:"cards"`
+// ResumeDeck continues a started run: starts a new game with the run's deck
+// against a fresh bot deck. Returns the new game ID and deck IDs.
+func (c *Client) ResumeDeck(deckID string) (string, [2]string, error) {
+	var out struct {
+		GameID  string   `json:"game_id"`
+		DeckIDs []string `json:"deck_ids"`
+	}
+	if err := c.post("/api/quickstart/resume", map[string]string{"deck_id": deckID}, &out); err != nil {
+		return "", [2]string{}, err
+	}
+	var deckIDs [2]string
+	if len(out.DeckIDs) >= 2 {
+		deckIDs[0] = out.DeckIDs[0]
+		deckIDs[1] = out.DeckIDs[1]
+	}
+	return out.GameID, deckIDs, nil
+}
+
+// RunDeck is a started roguelite run (deck) shown on the main menu.
+type RunDeck struct {
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	Enemy         string `json:"enemy"` // ai | static
+	Coins         int    `json:"coins"`
+	MatchesPlayed int    `json:"matches_played"`
+	Cards         int    `json:"cards"`
+	CreatedAt     string `json:"created_at"`
+	UpdatedAt     string `json:"updated_at"`
 }
 
 // get performs a GET request.
@@ -150,6 +172,26 @@ func (c *Client) get(path string, out any) error {
 	return nil
 }
 
+// LocalDecks fetches the runs the local player has started, newest first.
+func (c *Client) LocalDecks() ([]RunDeck, error) {
+	var out struct {
+		Decks []RunDeck `json:"decks"`
+	}
+	if err := c.get("/api/local/decks", &out); err != nil {
+		return nil, err
+	}
+	return out.Decks, nil
+}
+
+// PresetDeck is a starter deck configuration from the server (deck picker
+// metadata; the menu randomizes server-side for now).
+type PresetDeck struct {
+	ID          string         `json:"id"`
+	Name        string         `json:"name"`
+	Description string         `json:"description"`
+	Cards       map[string]int `json:"cards"`
+}
+
 // Presets fetches the list of available starter deck presets.
 func (c *Client) Presets() ([]PresetDeck, error) {
 	var out struct {
@@ -159,24 +201,6 @@ func (c *Client) Presets() ([]PresetDeck, error) {
 		return nil, err
 	}
 	return out.Presets, nil
-}
-
-// QuickstartWithPreset creates a game using the specified preset for player 0.
-// Returns game ID and the two deck IDs (player 0's deck first).
-func (c *Client) QuickstartWithPreset(presetID string) (string, [2]string, error) {
-	var out struct {
-		GameID  string   `json:"game_id"`
-		DeckIDs []string `json:"deck_ids"`
-	}
-	if err := c.post("/api/quickstart/preset", map[string]string{"preset_id": presetID}, &out); err != nil {
-		return "", [2]string{}, err
-	}
-	var deckIDs [2]string
-	if len(out.DeckIDs) >= 2 {
-		deckIDs[0] = out.DeckIDs[0]
-		deckIDs[1] = out.DeckIDs[1]
-	}
-	return out.GameID, deckIDs, nil
 }
 
 // State polls GET /api/games/{id}/state for the current world + event log.
@@ -212,22 +236,22 @@ const (
 type MerchantServiceType string
 
 const (
-	ServiceBuyCard        MerchantServiceType = "buy_card"
-	ServiceSellFromDeck   MerchantServiceType = "sell_from_deck"
-	ServiceBlessCard      MerchantServiceType = "bless_card"
-	ServiceBuyRare        MerchantServiceType = "buy_rare"
-	ServiceBuyModifier    MerchantServiceType = "buy_modifier"
-	ServiceBuyMystery     MerchantServiceType = "buy_mystery"
-	ServiceBuyPack        MerchantServiceType = "buy_pack"
+	ServiceBuyCard      MerchantServiceType = "buy_card"
+	ServiceSellFromDeck MerchantServiceType = "sell_from_deck"
+	ServiceBlessCard    MerchantServiceType = "bless_card"
+	ServiceBuyRare      MerchantServiceType = "buy_rare"
+	ServiceBuyModifier  MerchantServiceType = "buy_modifier"
+	ServiceBuyMystery   MerchantServiceType = "buy_mystery"
+	ServiceBuyPack      MerchantServiceType = "buy_pack"
 )
 
 type MerchantVisit struct {
-	DeckID    string            `json:"deck_id"`
-	Type      MerchantType      `json:"type"`
-	Name      string            `json:"name"`
-	Dialogue  string            `json:"dialogue"`
-	Services  []MerchantService `json:"services"`
-	Seed      uint64            `json:"seed"`
+	DeckID   string            `json:"deck_id"`
+	Type     MerchantType      `json:"type"`
+	Name     string            `json:"name"`
+	Dialogue string            `json:"dialogue"`
+	Services []MerchantService `json:"services"`
+	Seed     uint64            `json:"seed"`
 }
 
 type MerchantService struct {

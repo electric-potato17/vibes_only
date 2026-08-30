@@ -7,9 +7,15 @@ import (
 	"os"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/phil/cardgame/v2/game"
 )
+
+// nowISO returns an RFC3339Nano timestamp, newest-first comparable.
+func nowISO() string {
+	return time.Now().UTC().Format(time.RFC3339Nano)
+}
 
 // MemoryStore is an in-memory Store implementation for tests and development.
 // It requires no database — just instantiate and use.
@@ -131,8 +137,8 @@ func (s *MemoryStore) CreateDeck(ctx context.Context, playerID, name string) (*D
 		Coins:          0,
 		Collection:     make(map[string]int),
 		MatchmakingElo: 1000,
-		CreatedAt:      "now",
-		UpdatedAt:      "now",
+		CreatedAt:      nowISO(),
+		UpdatedAt:      nowISO(),
 	}
 	s.decks[deck.ID] = deck
 	return deck, nil
@@ -146,17 +152,20 @@ func (s *MemoryStore) GetDeck(ctx context.Context, deckID string) (*DeckMeta, er
 	if !ok {
 		return nil, fmt.Errorf("deck %s not found", deckID)
 	}
-	// Return a copy
-	out := *d
-	out.Cards = make(Deck, len(d.Cards))
-	for k, v := range d.Cards {
-		out.Cards[k] = v
+	return copyDeck(d), nil
+}
+
+func (s *MemoryStore) SetDeckEnemy(ctx context.Context, deckID, enemy string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	d, ok := s.decks[deckID]
+	if !ok {
+		return fmt.Errorf("deck %s not found", deckID)
 	}
-	out.Collection = make(map[string]int, len(d.Collection))
-	for k, v := range d.Collection {
-		out.Collection[k] = v
-	}
-	return &out, nil
+	d.Enemy = enemy
+	d.UpdatedAt = nowISO()
+	return nil
 }
 
 func (s *MemoryStore) GetDecksForPlayer(ctx context.Context, playerID string) ([]*DeckMeta, error) {
@@ -166,19 +175,26 @@ func (s *MemoryStore) GetDecksForPlayer(ctx context.Context, playerID string) ([
 	var out []*DeckMeta
 	for _, d := range s.decks {
 		if d.PlayerID == playerID {
-			cp := *d
-			cp.Cards = make(Deck, len(d.Cards))
-			for k, v := range d.Cards {
-				cp.Cards[k] = v
-			}
-			cp.Collection = make(map[string]int, len(d.Collection))
-			for k, v := range d.Collection {
-				cp.Collection[k] = v
-			}
-			out = append(out, &cp)
+			out = append(out, copyDeck(d))
 		}
 	}
 	return out, nil
+}
+
+// copyDeck returns a deep-ish copy of a deck so callers can't mutate the
+// store's internals through the returned pointer.
+func copyDeck(d *DeckMeta) *DeckMeta {
+	cp := *d
+	cp.Cards = make(Deck, len(d.Cards))
+	for k, v := range d.Cards {
+		cp.Cards[k] = v
+	}
+	cp.Collection = make(map[string]int, len(d.Collection))
+	for k, v := range d.Collection {
+		cp.Collection[k] = v
+	}
+	cp.Contacts = append([]string(nil), d.Contacts...)
+	return &cp
 }
 
 func (s *MemoryStore) SaveDeckCards(ctx context.Context, deckID string, cards Deck) error {
@@ -194,6 +210,7 @@ func (s *MemoryStore) SaveDeckCards(ctx context.Context, deckID string, cards De
 		cp[k] = v
 	}
 	d.Cards = cp
+	d.UpdatedAt = nowISO()
 	return nil
 }
 

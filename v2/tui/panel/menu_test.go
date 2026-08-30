@@ -7,28 +7,26 @@ import (
 	"github.com/phil/cardgame/v2/tui/api"
 )
 
-func TestMenuHandleKeyNavigation(t *testing.T) {
+func TestMenuNavigation(t *testing.T) {
 	m := NewMenu()
-	m.SetPresets([]api.PresetDeck{
-		{ID: "a", Name: "A", Description: "desc A", Cards: map[string]int{"farmer": 10}},
-		{ID: "b", Name: "B", Description: "desc B", Cards: map[string]int{"knight": 10}},
-		{ID: "c", Name: "C", Description: "desc C", Cards: map[string]int{"gardener": 10}},
+	m.SetDecks([]api.RunDeck{
+		{ID: "a", Name: "Run A", Enemy: "ai"},
+		{ID: "b", Name: "Run B", Enemy: "static"},
+		{ID: "c", Name: "Run C", Enemy: "ai"},
 	}, "")
 
+	// Root list: New Deck + 3 runs.
 	if sel := m.list.Sel(); sel != 0 {
 		t.Errorf("initial sel = %d, want 0", sel)
 	}
-
 	m.HandleKey(nil, "down")
 	if sel := m.list.Sel(); sel != 1 {
 		t.Errorf("after down sel = %d, want 1", sel)
 	}
-
 	m.HandleKey(nil, "up")
 	if sel := m.list.Sel(); sel != 0 {
 		t.Errorf("after up sel = %d, want 0", sel)
 	}
-
 	m.HandleKey(nil, "j")
 	if sel := m.list.Sel(); sel != 1 {
 		t.Errorf("after j sel = %d, want 1", sel)
@@ -38,162 +36,150 @@ func TestMenuHandleKeyNavigation(t *testing.T) {
 		t.Errorf("after k sel = %d, want 0", sel)
 	}
 
+	// Clamp at top.
 	m.HandleKey(nil, "up")
 	if sel := m.list.Sel(); sel != 0 {
 		t.Errorf("clamp up: sel = %d, want 0", sel)
 	}
-	for i := 0; i < 5; i++ {
+	// Clamp at bottom (New Deck + 3 runs = 4 items).
+	for i := 0; i < 10; i++ {
 		m.HandleKey(nil, "down")
 	}
-	if sel := m.list.Sel(); sel != 2 {
-		t.Errorf("clamp down: sel = %d, want 2", sel)
+	if sel := m.list.Sel(); sel != 3 {
+		t.Errorf("clamp down: sel = %d, want 3", sel)
 	}
 }
 
-func TestMenuHandleKeyEnterEmitsAction(t *testing.T) {
+func TestMenuEnterNewDeckOpensEnemyPicker(t *testing.T) {
 	m := NewMenu()
 
-	// Not loaded yet - should return nil
+	// Not loaded yet — nil.
 	if a := m.HandleKey(nil, "enter"); a != nil {
 		t.Errorf("not loaded: got action %+v, want nil", a)
 	}
 
-	m.SetPresets([]api.PresetDeck{
-		{ID: "a", Name: "A", Description: "desc A", Cards: map[string]int{"farmer": 10}},
-		{ID: "b", Name: "B", Description: "desc B", Cards: map[string]int{"knight": 10}},
-	}, "")
+	m.SetDecks([]api.RunDeck{{ID: "a", Name: "Run A", Enemy: "ai"}}, "")
 
-	// Enter on first item selects it
+	// Enter on New Deck (sel 0) → pick-enemy action, no deck yet.
 	a := m.HandleKey(nil, "enter")
-	if a == nil || a.Type != MenuActionType || a.Payload["preset_id"] != "a" {
-		t.Errorf("enter on first: got %+v", a)
+	if a == nil || a.Type != MenuEnemyPickAction {
+		t.Fatalf("enter on new deck: got %+v", a)
 	}
 
-	// Space also works
+	// App calls ShowEnemyPicker; the list now shows the two kinds.
+	m.ShowEnemyPicker()
+	if m.list.visibleRows() != 2 {
+		t.Errorf("enemy picker rows = %d, want 2", m.list.visibleRows())
+	}
+
+	// Enter on AI → new-deck action with enemy ai.
+	a = m.HandleKey(nil, "enter")
+	if a == nil || a.Type != MenuNewDeckAction || a.Payload["enemy"] != "ai" {
+		t.Fatalf("enter on AI: got %+v", a)
+	}
+
+	// Static is the second kind.
+	m.ShowEnemyPicker()
+	m.HandleKey(nil, "down")
+	a = m.HandleKey(nil, "enter")
+	if a == nil || a.Type != MenuNewDeckAction || a.Payload["enemy"] != "static" {
+		t.Fatalf("enter on static: got %+v", a)
+	}
+}
+
+func TestMenuEscPickerReturnsToRoot(t *testing.T) {
+	m := NewMenu()
+	m.SetDecks([]api.RunDeck{{ID: "a", Name: "Run A", Enemy: "ai"}}, "")
+
+	m.ShowEnemyPicker()
+	if m.mode != menuEnemy || m.list.visibleRows() != 2 {
+		t.Fatalf("expected picker, mode=%d rows=%d", m.mode, m.list.visibleRows())
+	}
+
+	// esc → back to root run list.
+	if a := m.HandleKey(nil, "esc"); a != nil {
+		t.Errorf("esc: got action %+v, want nil", a)
+	}
+	if m.mode != menuRoot {
+		t.Errorf("mode = %d, want root", m.mode)
+	}
+	if m.list.visibleRows() != 2 { // New Deck + 1 run
+		t.Errorf("root rows = %d, want 2", m.list.visibleRows())
+	}
+
+	// Enter on the run now resumes it (down to the run, then enter).
+	m.HandleKey(nil, "down")
+	a := m.HandleKey(nil, "enter")
+	if a == nil || a.Type != MenuResumeAction {
+		t.Fatalf("esc should have restored runs; got %+v", a)
+	}
+}
+
+func TestMenuResumeEmitsAction(t *testing.T) {
+	m := NewMenu()
+	m.SetDecks([]api.RunDeck{
+		{ID: "a", Name: "Run A", Enemy: "ai", MatchesPlayed: 3},
+		{ID: "b", Name: "Run B", Enemy: "static", MatchesPlayed: 1},
+	}, "")
+
+	// down → Run A; enter → resume action carrying deck_id + enemy.
+	m.HandleKey(nil, "down")
+	a := m.HandleKey(nil, "enter")
+	if a == nil || a.Type != MenuResumeAction {
+		t.Fatalf("enter on run: got %+v", a)
+	}
+	if a.Payload["deck_id"] != "a" || a.Payload["enemy"] != "ai" {
+		t.Errorf("resume payload = %+v, want deck_id=a enemy=ai", a.Payload)
+	}
+
+	// Space on the second run works too.
 	m.HandleKey(nil, "down")
 	a = m.HandleKey(nil, " ")
-	if a == nil || a.Type != MenuActionType || a.Payload["preset_id"] != "b" {
-		t.Errorf("space on second: got %+v", a)
+	if a == nil || a.Type != MenuResumeAction || a.Payload["deck_id"] != "b" {
+		t.Fatalf("space on run b: got %+v", a)
+	}
+	if a.Payload["enemy"] != "static" {
+		t.Errorf("run b enemy = %v, want static", a.Payload["enemy"])
 	}
 }
 
-func TestMenuExpandCollapse(t *testing.T) {
+func TestMenuViewNotLoadedAndError(t *testing.T) {
 	m := NewMenu()
-	m.SetPresets([]api.PresetDeck{
-		{ID: "a", Name: "A", Description: "desc A", Cards: map[string]int{"farmer": 10}},
+	if v := m.View(nil, 80, 24); !strings.Contains(v, "loading") {
+		t.Errorf("not loaded view: %s", v)
+	}
+	m.SetDecks(nil, "connection refused")
+	if v := m.View(nil, 80, 24); !strings.Contains(v, "connection refused") {
+		t.Errorf("error view: %s", v)
+	}
+}
+
+func TestMenuViewRootAndPicker(t *testing.T) {
+	m := NewMenu()
+	m.SetDecks([]api.RunDeck{
+		{ID: "a", Name: "Balanced Run", Enemy: "ai", Coins: 5, Cards: 28, MatchesPlayed: 2},
+		{ID: "b", Name: "Quiet Run", Enemy: "static", MatchesPlayed: 0},
 	}, "")
 
-	if m.list.visibleRows() != 1 {
-		t.Fatalf("initial visible rows = %d, want 1", m.list.visibleRows())
+	root := m.View(nil, 80, 24)
+	for _, want := range []string{"New Deck", "Balanced Run", "AI", "Quiet Run", "STATIC"} {
+		if !strings.Contains(root, want) {
+			t.Errorf("root view missing %q:\n%s", want, root)
+		}
+	}
+	if !strings.Contains(root, "▶") {
+		t.Errorf("root view should show selection indicator:\n%s", root)
+	}
+	if !strings.Contains(root, "2 games") {
+		t.Errorf("root view should show match count:\n%s", root)
 	}
 
-	// Right expands
-	m.HandleKey(nil, "right")
-	if m.list.visibleRows() != 2 {
-		t.Errorf("after right visible rows = %d, want 2", m.list.visibleRows())
-	}
-
-	// From content row, Enter still selects the focused item's action
-	a := m.HandleKey(nil, "enter")
-	if a == nil || a.Payload["preset_id"] != "a" {
-		t.Errorf("enter after expand: got %+v", a)
-	}
-
-	// Left collapses
-	m.HandleKey(nil, "left")
-	if m.list.visibleRows() != 1 {
-		t.Errorf("after left visible rows = %d, want 1", m.list.visibleRows())
-	}
-}
-
-func TestMenuViewExpandShowsContent(t *testing.T) {
-	m := NewMenu()
-	m.SetPresets([]api.PresetDeck{
-		{ID: "a", Name: "A", Cards: map[string]int{"farmer": 2, "knight": 1}},
-	}, "")
-
-	// Collapsed: header only, no content line. Selection marker varies by focus.
-	base := m.View(nil, 80, 24)
-	if !strings.Contains(base, "A · 3 cards") {
-		t.Errorf("collapsed view: %s", base)
-	}
-
-	// Expand, then the content (card breakdown) renders under the header.
-	m.HandleKey(nil, "right")
-	exp := strings.ToLower(m.View(nil, 80, 24))
-	if !strings.Contains(exp, "a · 3 cards") {
-		t.Errorf("expanded view should still show header: %s", exp)
-	}
-	if !strings.Contains(exp, "farmer") || !strings.Contains(exp, "knight") {
-		t.Errorf("expanded view should show card content: %s", exp)
-	}
-
-	// Left collapses back to header-only.
-	m.HandleKey(nil, "left")
-	after := m.View(nil, 80, 24)
-	if after != base {
-		t.Errorf("collapse should restore collapsed view:\n--- after ---\n%s\n--- base ---\n%s", after, base)
-	}
-}
-
-func TestMenuEscCollapsesOpenPreset(t *testing.T) {
-	m := NewMenu()
-	m.SetPresets([]api.PresetDeck{
-		{ID: "a", Name: "A", Description: "desc A", Cards: map[string]int{"farmer": 10}},
-	}, "")
-
-	m.HandleKey(nil, "right")
-	if m.list.visibleRows() != 2 {
-		t.Fatalf("after right visible rows = %d, want 2", m.list.visibleRows())
-	}
-
-	// esc collapses (menu presets have no BackKey).
-	if a := m.HandleKey(nil, "esc"); a != nil {
-		t.Errorf("esc should collapse, got action %+v", a)
-	}
-	if m.list.visibleRows() != 1 {
-		t.Errorf("after esc visible rows = %d, want 1", m.list.visibleRows())
-	}
-
-	// esc at root stays a no-op for the menu.
-	if a := m.HandleKey(nil, "esc"); a != nil {
-		t.Errorf("esc at menu root: got action %+v, want nil", a)
-	}
-}
-
-func TestMenuViewNotLoaded(t *testing.T) {
-	m := NewMenu()
-	view := m.View(nil, 80, 24)
-	if view == "" {
-		t.Error("view should not be empty")
-	}
-	if !strings.Contains(view, "loading") {
-		t.Errorf("view should show loading: %s", view)
-	}
-}
-
-func TestMenuViewWithPresets(t *testing.T) {
-	m := NewMenu()
-	m.SetPresets([]api.PresetDeck{
-		{ID: "starter_balanced", Name: "Balanced Starter", Description: "A mix of offense and economy", Cards: map[string]int{"farmer": 10, "knight": 8}},
-		{ID: "starter_aggro", Name: "Aggro Rush", Description: "Fast damage, low durability", Cards: map[string]int{"knight": 12, "veteran": 4}},
-	}, "")
-
-	view := m.View(nil, 80, 24)
-	if !strings.Contains(view, "Balanced Starter") || !strings.Contains(view, "Aggro") {
-		t.Errorf("view should show preset names: %s", view)
-	}
-	if !strings.Contains(view, "▶") {
-		t.Errorf("view should show selection indicator: %s", view)
-	}
-}
-
-func TestMenuViewWithError(t *testing.T) {
-	m := NewMenu()
-	m.SetPresets(nil, "connection refused")
-	view := m.View(nil, 80, 24)
-	if !strings.Contains(view, "connection refused") {
-		t.Errorf("view should show error: %s", view)
+	m.ShowEnemyPicker()
+	pick := m.View(nil, 80, 24)
+	for _, want := range []string{"VS WHO", "AI Bot", "Static Dummy", "esc back"} {
+		if !strings.Contains(pick, want) {
+			t.Errorf("picker view missing %q:\n%s", want, pick)
+		}
 	}
 }
 
