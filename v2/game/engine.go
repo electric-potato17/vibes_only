@@ -7,6 +7,7 @@ package game
 import (
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 )
 
@@ -23,10 +24,13 @@ const (
 	EventTurnStart GameEvent = "turn_start"
 	EventTurnEnd   GameEvent = "turn_end"
 
-	// Card play sequence - batch hand play
+	// Card play sequence - batch hand play (legacy)
 	EventPlayHand           GameEvent = "play_hand"
 	EventCardPlayed         GameEvent = "card_played"
 	EventOpponentCardPlayed GameEvent = "opponent_card_played"
+
+	// New: partition-based turn action
+	EventTurnAction GameEvent = "turn_action"
 
 	// Card lifecycle - discard flow
 	EventDiscard       GameEvent = "discard"
@@ -52,6 +56,33 @@ type Event struct {
 	Detail  string      `json:"detail,omitempty"`
 	Payload interface{} `json:"payload,omitempty"`
 }
+
+// ─── Partition Types (New Turn Action System) ───────────────────────────────────
+
+// TurnPartition declares how the turn-start hand is partitioned.
+// All indices refer to the turn-start hand (static indices).
+// The three slices must be disjoint and their union must equal the hand size.
+type TurnPartition struct {
+	Discard  []int `json:"discard"`  // indices to discard (in discard order)
+	Play     []int `json:"play"`     // indices to play (in play order)
+	Reorder  []int `json:"reorder"`  // indices to keep (in final hand order)
+}
+
+// TurnExecution configures a complete turn execution.
+type TurnExecution struct {
+	Partition     TurnPartition `json:"partition"`
+	ExecOrder     []string      `json:"exec_order,omitempty"` // permutation of ["discard","reorder","play"]
+	NewDrawsAppend bool         `json:"new_draws_append"`     // mid-turn draws append to end (for next turn)
+}
+
+// TurnActionPayload is the payload for EventTurnAction.
+type TurnActionPayload struct {
+	Partition TurnPartition `json:"partition"`
+	ExecOrder []string      `json:"exec_order,omitempty"`
+}
+
+// DefaultExecOrder is the default execution order: discard -> reorder -> play.
+var DefaultExecOrder = []string{"discard", "reorder", "play"}
 
 // ─── Card Actions ─────────────────────────────────────────────────────────────────
 
@@ -104,11 +135,12 @@ func RegisterAction(cardKey string, event GameEvent, fn CardActionFunc) {
 
 func init() {
 	eventHandlers = map[GameEvent]EventHandler{
-		EventGameStart: handleGameStart,
-		EventPlayHand:  handlePlayHand,
-		EventDiscard:   handleDiscard,
-		EventTurnEnd:   handleTurnEnd,
-		EventTurnStart: handleTurnStart,
+		EventGameStart:  handleGameStart,
+		EventPlayHand:   handlePlayHand,
+		EventTurnAction: handleTurnAction,
+		EventDiscard:    handleDiscard,
+		EventTurnEnd:    handleTurnEnd,
+		EventTurnStart:  handleTurnStart,
 	}
 	actionExecutors = map[ActionType]ActionExecutor{
 		ActionAddScore:        executeAddScore,
@@ -456,6 +488,419 @@ func handleTurnStart(gs *GameState, ev Event) []Event {
 	return runCardTriggers(gs, ev, collectPlayerCards(gs, ev.Player), 0, map[GameEvent]bool{EventTurnStart: true})
 }
 
+// handleTurnAction processes a partition-based turn action.
+func handleTurnAction(gs *GameState, ev Event) []Event {
+	payload, ok := ev.Payload.(map[string]any)
+	if !ok {
+		return []Event{{Type: "error", Detail: "invalid turn_action payload"}}
+	}
+
+	// Parse partition
+	partition := TurnPartition{}
+	if partRaw, ok := payload["partition"].(map[string]any); ok {
+		if discRaw, ok := partRaw["discard"].([]interface{}); ok {
+			for _, v := range discRaw {
+				if f, ok := v.(float64); ok {
+					partition.Discard = append(partition.Discard, int(f))
+				} else if i, ok := v.(int); ok {
+					partition.Discard = append(partition.Discard, i)
+				}
+			}
+		}
+		if playRaw, ok := partRaw["play"].([]interface{}); ok {
+			for _, v := range playRaw {
+				if f, ok := v.(float64); ok {
+					partition.Play = append(partition.Play, int(f))
+				} else if i, ok := v.(int); ok {
+					partition.Play = append(partition.Play, i)
+				}
+			}
+		}
+		if reorderRaw, ok := partRaw["reorder"].([]interface{}); ok {
+			for _, v := range reorderRaw {
+				if f, ok := v.(float64); ok {
+					partition.Reorder = append(partition.Reorder, int(f))
+				} else if i, ok := v.(int); ok {
+					partition.Reorder = append(partition.Reorder, i)
+				}
+			}
+		}
+	}
+
+	// Parse exec_order
+	execOrder := DefaultExecOrder
+	if orderRaw, ok := payload["exec_order"].([]interface{}); ok {
+		execOrder = nil
+		for _, v := range orderRaw {
+			if s, ok := v.(string); ok {
+				execOrder = append(execOrder, s)
+			}
+		}
+	}
+
+	exec := TurnExecution{
+		Partition:      partition,
+		ExecOrder:      execOrder,
+		NewDrawsAppend: true,
+	}
+
+	return ProcessTurn(gs, exec)
+}
+
+// ─── Partition-Based Turn Execution ───────────────────────────────────────────
+
+// ProcessTurn executes a complete turn from a partition declaration.
+// This is the new entry point for turn actions, replacing handlePlayHand.
+func ProcessTurn(gs *GameState, exec TurnExecution) []Event {
+		// Handle game_start if still in planning phase
+	if gs.Phase == PhasePlanning {
+		startEv := Event{Type: EventGameStart, Player: -1, Detail: "game started"}
+		processEvent(gs, startEv)
+	}
+
+	// Debug
+	// fmt.Printf("DEBUG ProcessTurn: hand size=%d, partition discard=%v play=%v reorder=%v\n",
+	// 	len(gs.Player[gs.CurrentTurn].Hand), exec.Partition.Discard, exec.Partition.Play, exec.Partition.Reorder)
+
+	// Validate execution order
+	execOrder := exec.ExecOrder
+	if len(execOrder) == 0 {
+		execOrder = DefaultExecOrder
+	}
+	if err := validateExecOrder(execOrder); err != nil {
+		return []Event{{Type: "error", Detail: err.Error()}}
+	}
+
+	// Validate partition
+	if err := validatePartition(gs, exec.Partition); err != nil {
+		return []Event{{Type: "error", Detail: err.Error()}}
+	}
+
+	// Resolve partition (single pass, zero index math)
+	toDiscard, toPlay, toReorder, playOrder := resolvePartition(gs, exec.Partition)
+	fmt.Printf("DEBUG ProcessTurn: toDiscard=%v, toPlay=%v, toReorder=%v\n",
+		func() []string { r:=make([]string,len(toDiscard)); for _,c:=range toDiscard {r=append(r,c.Key)}; return r }(),
+		func() []string { r:=make([]string,len(toPlay)); for _,c:=range toPlay {r=append(r,c.Key)}; return r }(),
+		func() []string { r:=make([]string,len(toReorder)); for _,c:=range toReorder {r=append(r,c.Key)}; return r }())
+
+	// Execute steps in order
+	drawnThisTurn := []CardInstance{}
+	stepFns := map[string]func() []Event{
+		"discard": func() []Event { 
+			a := stepDiscard(gs, toDiscard, &drawnThisTurn)
+			return a
+		},
+		"reorder": func() []Event { 
+			a := stepReorder(gs, toReorder, toPlay)
+			return a
+		},
+		"play":    func() []Event { 
+			a := stepPlay(gs, toPlay, playOrder, &drawnThisTurn)
+			fmt.Printf("DEBUG ProcessTurn: after play, gs.Discard=%v\n", gs.Discard)
+			return a
+		},
+	}
+
+	var allAnims []Event
+	for _, step := range execOrder {
+		fn, ok := stepFns[step]
+		if !ok {
+			fmt.Printf("DEBUG ProcessTurn: step %s not found in stepFns\n", step)
+			continue
+		}
+		allAnims = append(allAnims, fn()...)
+	}
+
+	// Turn end: append drawn cards to hand for next turn
+	if exec.NewDrawsAppend && len(drawnThisTurn) > 0 {
+		gs.Player[gs.CurrentTurn].Hand = append(gs.Player[gs.CurrentTurn].Hand, drawnThisTurn...)
+	}
+
+	// Emit synthetic turn_end (triggers win check, expiry, flip, draw)
+	turnEndEv := Event{Type: EventTurnEnd, Player: gs.CurrentTurn}
+	allAnims = append(allAnims, processEvent(gs, turnEndEv)...)
+
+	return allAnims
+}
+
+// validateExecOrder ensures execOrder is a valid permutation of the three steps.
+func validateExecOrder(order []string) error {
+	if len(order) != 3 {
+		return fmt.Errorf("exec_order must have exactly 3 steps, got %d", len(order))
+	}
+	seen := make(map[string]bool)
+	validSteps := map[string]bool{"discard": true, "reorder": true, "play": true}
+	for _, step := range order {
+		if !validSteps[step] {
+			return fmt.Errorf("invalid step in exec_order: %s", step)
+		}
+		if seen[step] {
+			return fmt.Errorf("duplicate step in exec_order: %s", step)
+		}
+		seen[step] = true
+	}
+	return nil
+}
+
+// resolvePartition splits the turn-start hand into three buckets in one pass.
+// Returns (toDiscard, toPlay, toReorder, playOrder).
+// resolvePartition splits the turn-start hand into three buckets.
+// The partition arrays define the desired order within each bucket.
+// Returns (toDiscard, toPlay, toReorder, playOrder).
+func resolvePartition(gs *GameState, p TurnPartition) (
+	toDiscard, toPlay, toReorder []CardInstance,
+	playOrder []int,
+) {
+	player := gs.CurrentTurn
+	hand := gs.Player[player].Hand
+
+	// Build index-to-card map for O(1) lookup
+	idxToCard := make(map[int]CardInstance, len(hand))
+	for i, c := range hand {
+		idxToCard[i] = c
+	}
+
+	// Build buckets in the order specified by partition arrays
+	for _, idx := range p.Discard {
+		if c, ok := idxToCard[idx]; ok {
+			toDiscard = append(toDiscard, c)
+		}
+	}
+	for _, idx := range p.Play {
+		if c, ok := idxToCard[idx]; ok {
+			toPlay = append(toPlay, c)
+		}
+	}
+	for _, idx := range p.Reorder {
+		if c, ok := idxToCard[idx]; ok {
+			toReorder = append(toReorder, c)
+		}
+	}
+
+	// playOrder is just 0,1,2... in the order cards appear in toPlay
+	playOrder = make([]int, len(toPlay))
+	for i := range playOrder {
+		playOrder[i] = i
+	}
+
+	return toDiscard, toPlay, toReorder, playOrder
+}
+
+// validatePartition checks that the partition is well-formed.
+func validatePartition(gs *GameState, p TurnPartition) error {
+	player := gs.CurrentTurn
+	handLen := len(gs.Player[player].Hand)
+
+	all := append(append(p.Discard, p.Play...), p.Reorder...)
+
+	// Must be exhaustive (every card accounted for)
+	if len(all) != handLen {
+		return fmt.Errorf("partition incomplete: %d indices for hand of size %d", len(all), handLen)
+	}
+
+	// Must be disjoint (no overlap)
+	seen := make(map[int]bool, len(all))
+	for _, idx := range all {
+		if idx < 0 || idx >= handLen {
+			return fmt.Errorf("index %d out of range for hand size %d", idx, handLen)
+		}
+		if seen[idx] {
+			return fmt.Errorf("duplicate index %d in partition", idx)
+		}
+		seen[idx] = true
+	}
+
+	return nil
+}
+
+// stepDiscard executes the discard step.
+func stepDiscard(gs *GameState, cards []CardInstance, drawn *[]CardInstance) []Event {
+	var anims []Event
+	player := gs.CurrentTurn
+
+	// Debug
+	cardKeys := make([]string, len(cards))
+	for i, c := range cards { cardKeys[i] = c.Key }
+	handKeys := make([]string, len(gs.Player[player].Hand))
+	for i, c := range gs.Player[player].Hand { handKeys[i] = c.Key }
+	fmt.Printf("DEBUG: entering discard loop, cards=%v\n", func() []string { r:=make([]string,len(cards)); for _,c:=range cards {r=append(r,c.Key)}; return r }())
+
+	for _, c := range cards {
+		// Remove from hand (find by ID since hand may have been reordered)
+		handIdx := -1
+		for i, hc := range gs.Player[player].Hand {
+			if hc.ID == c.ID {
+				handIdx = i
+				break
+			}
+		}
+		if handIdx == -1 {
+			continue // already removed (shouldn't happen with correct partition)
+		}
+		discarded := gs.DiscardHandCard(player, handIdx)
+		anims = append(anims, Event{
+			Type:   "card_discarded",
+			CardID: discarded.ID,
+			Player: player,
+			Detail: discarded.Name(),
+		})
+
+		if discarded.Duration > 0 {
+			RegisterGhost(gs, discarded.Key, player, discarded.Duration, EventCardPlayed)
+			RegisterGhost(gs, discarded.Key, player, discarded.Duration, EventTurnEnd)
+			RegisterGhost(gs, discarded.Key, player, discarded.Duration, EventDiscard)
+			RegisterGhost(gs, discarded.Key, player, discarded.Duration, EventOpponentCardPlayed)
+			RegisterGhost(gs, discarded.Key, player, discarded.Duration, EventTurnStart)
+		}
+	}
+
+	// Fire EventDiscard triggers with PROPER event type (fixes salvager bug!)
+	discardEv := Event{Type: EventDiscard, Player: player}
+	anims = append(anims, runCardTriggers(gs, discardEv, collectAllCards(gs), 0, map[GameEvent]bool{EventDiscard: true})...)
+	fmt.Printf("DEBUG stepDiscard: after runCardTriggers, gs.Discard=%v\n", gs.Discard)
+
+	// Collect mid-turn draws from triggers into buffer
+	// (executeDrawCard appends to drawnThisTurn instead of gs.Hand)
+	// The drawn cards are tracked by executeDrawCard which we don't call directly here
+	// but card triggers can emit EventDrawGained which we capture
+	return anims
+}
+
+// stepReorder executes the reorder step.
+func stepReorder(gs *GameState, reorderCards, playCards []CardInstance) []Event {
+	player := gs.CurrentTurn
+	
+	// Identify which cards are being reordered (by ID)
+	reorderIDs := make(map[string]bool, len(reorderCards))
+	for _, c := range reorderCards {
+		reorderIDs[c.ID] = true
+	}
+	
+	// Separate hand into reorder cards (to be reordered) and other cards (kept in place)
+	var reorderList, otherCards []CardInstance
+	for _, c := range gs.Player[player].Hand {
+		if reorderIDs[c.ID] {
+			reorderList = append(reorderList, c)
+		} else {
+			otherCards = append(otherCards, c)
+		}
+	}
+	
+	// Sort reorderList to match the order in reorderCards (by ID)
+	idToReorderIdx := make(map[string]int, len(reorderCards))
+	for i, c := range reorderCards {
+		idToReorderIdx[c.ID] = i
+	}
+	sort.Slice(reorderList, func(i, j int) bool {
+		return idToReorderIdx[reorderList[i].ID] < idToReorderIdx[reorderList[j].ID]
+	})
+	
+	// New hand: reordered cards first, then other cards (discard + play) in their current relative order
+	newHand := make([]CardInstance, 0, len(gs.Player[player].Hand))
+	newHand = append(newHand, reorderList...)
+	newHand = append(newHand, otherCards...)
+	gs.Player[player].Hand = newHand
+	
+	return []Event{{Type: "hand_reordered", Player: player, Detail: "hand reordered"}}
+}
+
+
+
+// stepPlay executes the play step.
+func stepPlay(gs *GameState, cards []CardInstance, playOrder []int, drawn *[]CardInstance) []Event {
+	var anims []Event
+	player := gs.CurrentTurn
+
+	// Expose in-flight play order for positional effects
+	gs.CurrentHandPlay = cards
+	gs.BoardCountAtHandPlayStart = 0 // board was empty before play
+
+	// Play each card sequentially
+	for playIdx, card := range cards {
+		fmt.Printf("DEBUG stepPlay: playIdx=%d, card=%s (ID=%s)\n", playIdx, card.Key, card.ID)
+
+		// Put card on board
+		gs.Player[player].Board = append(gs.Player[player].Board, card)
+		anims = append(anims, Event{
+			Type:   "card_played",
+			CardID: card.ID,
+			Player: player,
+			Detail: card.Name(),
+		})
+
+		// Emit EventCardPlayed
+		cardPlayedEv := Event{
+			Type:    EventCardPlayed,
+			Player:  player,
+			CardID:  card.ID,
+			Detail:  card.Name(),
+			Payload: map[string]any{"play_index": playIdx, "hand_play_len": len(cards)},
+		}
+		anims = append(anims, cardPlayedEv)
+
+		// Only the played card reacts to EventCardPlayed (fixes double scoring)
+		playedRef := CardRef{Player: player, Index: len(gs.Player[player].Board) - 1, InHand: false}
+		anims = append(anims, runCardTriggers(gs, cardPlayedEv, []CardRef{playedRef}, 0, map[GameEvent]bool{EventCardPlayed: true})...)
+
+		// Emit opponent_card_played (all opponent cards can react)
+		oppPlayer := 1 - player
+		oppPlayedEv := Event{
+			Type:    EventOpponentCardPlayed,
+			Player:  oppPlayer,
+			CardID:  card.ID,
+			Detail:  card.Name(),
+			Payload: map[string]any{"color": card.Color, "key": card.Key, "play_index": playIdx, "hand_play_len": len(cards)},
+		}
+		anims = append(anims, oppPlayedEv)
+		anims = append(anims, runCardTriggers(gs, oppPlayedEv, collectPlayerCards(gs, oppPlayer), 0, map[GameEvent]bool{EventOpponentCardPlayed: true})...)
+
+		// Move to discard
+		if len(gs.Player[player].Board) > 0 {
+			boardIdx := len(gs.Player[player].Board) - 1
+			if gs.Player[player].Board[boardIdx].ID == card.ID {
+				discarded := gs.RemoveFromBoard(player, boardIdx)
+				gs.Discard = append(gs.Discard, discarded.Key)
+				anims = append(anims, Event{
+					Type:   "card_discarded",
+					CardID: discarded.ID,
+					Player: player,
+					Detail: discarded.Name(),
+				})
+				if discarded.Duration > 0 {
+					RegisterGhost(gs, discarded.Key, player, discarded.Duration, EventCardPlayed)
+					RegisterGhost(gs, discarded.Key, player, discarded.Duration, EventTurnEnd)
+					RegisterGhost(gs, discarded.Key, player, discarded.Duration, EventDiscard)
+					RegisterGhost(gs, discarded.Key, player, discarded.Duration, EventOpponentCardPlayed)
+					RegisterGhost(gs, discarded.Key, player, discarded.Duration, EventTurnStart)
+				}
+			}
+		}
+	}
+
+	gs.CurrentHandPlay = nil
+
+	// Remove played cards from hand (they were moved to board then discard)
+	playedIDs := make(map[string]bool, len(cards))
+	for _, c := range cards {
+		playedIDs[c.ID] = true
+	}
+	fmt.Printf("DEBUG stepPlay: hand before removal=%v\n", func() []string { r:=make([]string,len(gs.Player[player].Hand)); for _,c:=range gs.Player[player].Hand {r=append(r,c.Key)}; return r }())
+	newHand := make([]CardInstance, 0, len(gs.Player[player].Hand))
+	for _, c := range gs.Player[player].Hand {
+		if !playedIDs[c.ID] {
+			newHand = append(newHand, c)
+		} else {
+			fmt.Printf("DEBUG stepPlay: removing card ID=%s (%s)\n", c.ID, c.Key)
+		}
+	}
+	fmt.Printf("DEBUG stepPlay: hand after removal=%v\n", func() []string { r:=make([]string,len(newHand)); for _,c:=range newHand {r=append(r,c.Key)}; return r }())
+	gs.Player[player].Hand = newHand
+
+	return anims
+}
+
+
+
 // ─── Action Application ───────────────────────────────────────────────────────────
 
 // applyAction executes a card action via dispatch map.
@@ -471,7 +916,9 @@ func applyAction(gs *GameState, a *Action) ([]Event, []Event) {
 
 func executeAddScore(gs *GameState, a *Action) ([]Event, []Event) {
 	amt := PayloadInt(a.Payload, "amount", 0)
+	fmt.Printf("DEBUG executeAddScore: player=%d, amt=%d, score before=%d\n", a.Player, amt, gs.Player[a.Player].Score)
 	gs.Player[a.Player].Score += amt
+	fmt.Printf("DEBUG executeAddScore: player=%d, score after=%d\n", a.Player, gs.Player[a.Player].Score)
 	anims := []Event{{Type: "score_update", Player: a.Player, Detail: strconv.Itoa(gs.Player[a.Player].Score)}}
 	emitted := []Event{{Type: EventScoreGained, Player: a.Player, Payload: map[string]any{"amount": amt}}}
 	return anims, emitted
