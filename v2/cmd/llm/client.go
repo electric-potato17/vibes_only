@@ -116,14 +116,37 @@ func cardsFromAPI(cs []apiCard) []CardView {
 
 // Action posts a decision to the game. Returns the updated state's seq.
 //
-// If the server rejects the action with a "not your turn" error (HTTP 409),
-// the returned error wraps api.ErrNotYourTurn so callers can detect it via
-// errors.Is. Typed errors are preferred over string matching.
+// The main game loop uses exactly two event types: game_start (via quickstart)
+// and play_hand (which carries optional discards, held-card reorder, and
+// played cards in order). Legacy decision types (end_turn, discard,
+// discard_hand_card) are translated here to play_hand so older providers
+// continue to work without changes.
 func (c *Client) Action(gameID string, d Decision) (int, error) {
+	actionType := d.Type
+	payload := d.Payload
+
+	switch d.Type {
+	case "end_turn":
+		actionType = "play_hand"
+		payload = map[string]any{"hand_indices": []any{}}
+	case "discard", "discard_hand_card":
+		actionType = "play_hand"
+		handIdx := 0
+		if v, ok := d.Payload["hand_index"]; ok {
+			switch n := v.(type) {
+			case float64:
+				handIdx = int(n)
+			case int:
+				handIdx = n
+			}
+		}
+		payload = map[string]any{"hand_indices": []any{}, "discard_indices": []any{float64(handIdx)}}
+	}
+
 	body := map[string]any{
 		"player":  d.Player,
-		"type":    d.Type,
-		"payload": d.Payload,
+		"type":    actionType,
+		"payload": payload,
 	}
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(body); err != nil {
