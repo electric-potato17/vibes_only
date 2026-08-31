@@ -757,7 +757,7 @@ func stepDiscard(gs *GameState, cards []CardInstance, drawn *[]CardInstance) []E
 	// Fire EventDiscard triggers with PROPER event type (fixes salvager bug!)
 	discardEv := Event{Type: EventDiscard, Player: player}
 	anims = append(anims, runCardTriggers(gs, discardEv, collectAllCards(gs), 0, map[GameEvent]bool{EventDiscard: true})...)
-	fmt.Printf("DEBUG stepDiscard: after runCardTriggers, gs.Discard=%v\n", gs.Discard)
+	
 
 	// Collect mid-turn draws from triggers into buffer
 	// (executeDrawCard appends to drawnThisTurn instead of gs.Hand)
@@ -817,7 +817,7 @@ func stepPlay(gs *GameState, cards []CardInstance, playOrder []int, drawn *[]Car
 
 	// Play each card sequentially
 	for playIdx, card := range cards {
-		fmt.Printf("DEBUG stepPlay: playIdx=%d, card=%s (ID=%s)\n", playIdx, card.Key, card.ID)
+		
 
 		// Put card on board
 		gs.Player[player].Board = append(gs.Player[player].Board, card)
@@ -916,9 +916,7 @@ func applyAction(gs *GameState, a *Action) ([]Event, []Event) {
 
 func executeAddScore(gs *GameState, a *Action) ([]Event, []Event) {
 	amt := PayloadInt(a.Payload, "amount", 0)
-	fmt.Printf("DEBUG executeAddScore: player=%d, amt=%d, score before=%d\n", a.Player, amt, gs.Player[a.Player].Score)
 	gs.Player[a.Player].Score += amt
-	fmt.Printf("DEBUG executeAddScore: player=%d, score after=%d\n", a.Player, gs.Player[a.Player].Score)
 	anims := []Event{{Type: "score_update", Player: a.Player, Detail: strconv.Itoa(gs.Player[a.Player].Score)}}
 	emitted := []Event{{Type: EventScoreGained, Player: a.Player, Payload: map[string]any{"amount": amt}}}
 	return anims, emitted
