@@ -46,6 +46,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/games/{gameID}/state", s.handleGetState)
 	s.mux.HandleFunc("GET /api/games/{gameID}/replay", s.handleReplay)
 	s.mux.HandleFunc("POST /api/games/{gameID}/action", s.handlePostAction)
+	s.mux.HandleFunc("POST /api/games/{gameID}/turn", s.handlePostTurn)
 	// Deck-scoped shop & collection
 	s.mux.HandleFunc("GET /api/decks/{id}", s.handleGetDeck)
 	s.mux.HandleFunc("GET /api/decks/{id}/shop/catalog", s.handleShopCatalog)
@@ -832,6 +833,93 @@ var presetCatalog = []PresetDeck{
 			"mod_copy": 2, "mod_reroll": 2,
 		},
 	},
+}
+
+// POST /api/games/{gameID}/turn — Execute a partition-based turn action.
+// Payload: { player: int, payload: { partition: { discard, play, reorder }, exec_order? } }
+// The partition uses static indices from the turn-start hand. Exec order defaults to ["discard","reorder","play"].
+func (s *Server) handlePostTurn(w http.ResponseWriter, r *http.Request) {
+	gameID := r.PathValue("gameID")
+
+	var body struct {
+		Player int `json:"player"`
+		Payload struct {
+			Partition game.TurnPartition `json:"partition"`
+			ExecOrder []string           `json:"exec_order,omitempty"`
+		} `json:"payload"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid body")
+		return
+	}
+
+	// Default exec order
+	execOrder := body.Payload.ExecOrder
+	if len(execOrder) == 0 {
+		execOrder = []string{"discard", "reorder", "play"}
+	}
+
+	// Validate exec_order
+	if err := game.ValidateExecOrder(execOrder); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	// Validate partition (basic structural validation)
+	if err := game.ValidatePartitionStatic(body.Payload.Partition); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	exec := game.TurnExecution{
+		Partition:      body.Payload.Partition,
+		ExecOrder:      execOrder,
+		NewDrawsAppend: true,
+	}
+
+	// ApplyTurn handles validation, locking, append atomically
+	initial, animEvents, err := s.Store.ApplyTurn(r.Context(), gameID, body.Player, exec)
+	if err != nil {
+		if errors.Is(err, ErrNotYourTurn) {
+			writeError(w, http.StatusConflict, err.Error())
+		} else if errors.Is(err, game.ErrGameOver) {
+			writeError(w, http.StatusConflict, err.Error())
+		} else if err.Error() == "game not found" || err.Error() == "game "+gameID+" not found" {
+			writeError(w, http.StatusNotFound, "game not found")
+		} else {
+			log.Printf("ApplyTurn: %v", err)
+			writeError(w, http.StatusInternalServerError, "internal error")
+		}
+		return
+	}
+
+	// Persist any game_over events from animation events to the event log
+	for _, ae := range animEvents {
+		if ae.Type == game.EventGameOver {
+			if err := s.Store.AppendEvent(r.Context(), gameID, ae); err != nil {
+				log.Printf("AppendEvent game_over: %v", err)
+			}
+		}
+	}
+
+	// Game over side effects
+	if initial.Phase == game.PhaseGameOver {
+		if err := s.Store.SetStatus(r.Context(), gameID, "finished"); err != nil {
+			log.Printf("SetStatus: %v", err)
+		}
+		g, err := s.Store.GetGame(r.Context(), gameID)
+		if err == nil && initial.Winner >= 0 && initial.Winner < len(g.DeckIDs) {
+			if err := s.Store.AwardDeckCoins(r.Context(), g.DeckIDs[initial.Winner], 10); err != nil {
+				log.Printf("AwardDeckCoins: %v", err)
+			}
+		}
+	}
+
+	writeJSON(w, http.StatusOK, actionResponse{
+		State:  initial,
+		Events: animEvents,
+		Seq:    len(animEvents),
+	})
 }
 
 // GET /api/presets — Returns the list of available starter deck presets.

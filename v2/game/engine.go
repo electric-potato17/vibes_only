@@ -713,6 +713,62 @@ func validatePartition(gs *GameState, p TurnPartition) error {
 	return nil
 }
 
+// ValidateTurn validates a turn execution against the game state.
+// This is called before applying a turn to ensure the partition is valid.
+func ValidateTurn(gs *GameState, exec TurnExecution) error {
+	if err := validatePartition(gs, exec.Partition); err != nil {
+		return err
+	}
+	if err := ValidateExecOrder(exec.ExecOrder); err != nil {
+		return err
+	}
+	return nil
+}
+
+// ValidatePartitionStatic validates a partition without a GameState (only structural checks).
+// Exported for use by API layer.
+func ValidatePartitionStatic(p TurnPartition) error {
+	all := append(append(p.Discard, p.Play...), p.Reorder...)
+
+	if len(all) == 0 {
+		return fmt.Errorf("partition must not be empty")
+	}
+
+	// Check for duplicates
+	seen := make(map[int]bool)
+	for _, idx := range all {
+		if idx < 0 {
+			return fmt.Errorf("index %d out of range (must be >= 0)", idx)
+		}
+		if seen[idx] {
+			return fmt.Errorf("duplicate index %d in partition", idx)
+		}
+		seen[idx] = true
+	}
+	return nil
+}
+
+// ValidateExecOrder validates an execution order.
+// Exported for use by API layer.
+func ValidateExecOrder(order []string) error {
+	if len(order) != 3 {
+		return fmt.Errorf("exec_order must have exactly 3 steps, got %d", len(order))
+	}
+	seen := make(map[string]bool)
+	validSteps := map[string]bool{"discard": true, "reorder": true, "play": true}
+	for _, step := range order {
+		if !validSteps[step] {
+			return fmt.Errorf("invalid step in exec_order: %s", step)
+		}
+		if seen[step] {
+			return fmt.Errorf("duplicate step in exec_order: %s", step)
+		}
+		seen[step] = true
+	}
+	return nil
+}
+
+
 // stepDiscard executes the discard step.
 func stepDiscard(gs *GameState, cards []CardInstance, drawn *[]CardInstance) []Event {
 	var anims []Event

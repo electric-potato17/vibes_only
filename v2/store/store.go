@@ -73,6 +73,16 @@ type Store interface {
 		ev game.Event,
 	) (*game.GameState, []game.Event, error)
 
+	// ApplyTurn performs an atomic read-validate-append for a complete turn action.
+	// It replays the event log to get current state, applies the turn execution,
+	// and if valid, appends the resulting events to the log.
+	ApplyTurn(
+		ctx context.Context,
+		gameID string,
+		player int,
+		exec game.TurnExecution,
+	) (*game.GameState, []game.Event, error)
+
 	// ─── Deck Currency ────────────────────────────────────────────────────
 	// GetDeckCoins returns the deck's coin balance.
 	GetDeckCoins(ctx context.Context, deckID string) (int, error)

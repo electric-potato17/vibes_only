@@ -365,6 +365,81 @@ func (s *MemoryStore) ApplyAction(
 	return initial, animEvents, nil
 }
 
+// ApplyTurn performs an atomic read-validate-append for a complete turn action.
+func (s *MemoryStore) ApplyTurn(
+	ctx context.Context,
+	gameID string,
+	player int,
+	exec game.TurnExecution,
+) (*game.GameState, []game.Event, error) {
+	// Get the per-game lock
+	gl := s.lockForGame(gameID)
+	gl.Lock()
+	defer gl.Unlock()
+
+	// Get game metadata (protected by s.mu)
+	s.mu.Lock()
+	g, ok := s.games[gameID]
+	if !ok {
+		s.mu.Unlock()
+		return nil, nil, fmt.Errorf("game %s not found", gameID)
+	}
+
+	// Get current events (protected by s.mu)
+	events := s.events[gameID]
+	s.mu.Unlock()
+
+	// Replay to get current state
+	var initial *game.GameState
+	deckKeys := game.DeckFromStart(events, g.DeckKeys)
+	if len(deckKeys) > 0 {
+		var seed int64
+		if len(events) > 0 && events[0].Type == game.EventGameStart {
+			if payload, ok := events[0].Payload.(map[string]any); ok {
+				if s, ok := payload["shuffle_seed"].(string); ok {
+					seed, _ = strconv.ParseInt(s, 10, 64)
+				}
+			}
+		}
+		initial = game.NewGameWithDeck(deckKeys, seed)
+	} else {
+		initial = game.NewGame()
+	}
+	game.ProcessAll(initial, events)
+
+	// Validate the turn execution
+	if err := game.ValidateTurn(initial, exec); err != nil {
+		return nil, nil, err
+	}
+
+	// Build the turn action event
+	turnEv := game.Event{
+		Type:    game.EventTurnAction,
+		Player:  player,
+		Detail:  "turn_action",
+		Payload: game.TurnActionPayload{
+			Partition: exec.Partition,
+			ExecOrder: exec.ExecOrder,
+		},
+	}
+
+	// Append the event
+	s.mu.Lock()
+	turnEv.Seq = len(s.events[gameID])
+	s.events[gameID] = append(s.events[gameID], turnEv)
+	s.mu.Unlock()
+
+	// Process the turn
+	animEvents := game.ProcessTurn(initial, exec)
+
+	// Handle game over side effects
+	if initial.Phase == game.PhaseGameOver {
+		// Note: coin awards and status updates are handled by the API layer
+	}
+
+	return initial, animEvents, nil
+}
+
 // WithGameEvents runs fn under the per-game lock, holding it across both
 // the read (GetEventsFrom) and any appends (AppendEvent) done inside fn.
 // This is the only safe way to perform a read-validate-append sequence

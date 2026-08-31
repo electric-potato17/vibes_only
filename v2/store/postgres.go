@@ -698,6 +698,141 @@ func (s *PostgresStore) ApplyAction(
 	return initial, animEvents, nil
 }
 
+// ApplyTurn performs an atomic read-validate-append for a complete turn action.
+func (s *PostgresStore) ApplyTurn(
+	ctx context.Context,
+	gameID string,
+	player int,
+	exec game.TurnExecution,
+) (*game.GameState, []game.Event, error) {
+	// Use a transaction for atomicity
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("begin transaction: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback(ctx)
+	}()
+
+	// Get game metadata
+	var g GameMeta
+	var ids []string
+	var deckJSON []byte
+	err = tx.QueryRow(ctx,
+		`SELECT id, player_ids, deck_keys, status FROM games WHERE id = $1`, gameID,
+	).Scan(&g.ID, &ids, &deckJSON, &g.Status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil, fmt.Errorf("game %s not found", gameID)
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("get game: %w", err)
+	}
+	if len(ids) >= 2 {
+		g.PlayerIDs = [2]string{ids[0], ids[1]}
+	}
+	if len(deckJSON) > 0 {
+		_ = json.Unmarshal(deckJSON, &g.DeckKeys)
+	}
+
+	// Get current events
+	rows, err := tx.Query(ctx,
+		`SELECT seq, player, event_type, event_data FROM game_log
+		 WHERE game_id = $1 ORDER BY seq`, gameID,
+	)
+	if err != nil {
+		return nil, nil, fmt.Errorf("query events: %w", err)
+	}
+	defer rows.Close()
+
+	var events []game.Event
+	for rows.Next() {
+		var seq, playerIdx int
+		var eventType string
+		var raw []byte
+		if err := rows.Scan(&seq, &playerIdx, &eventType, &raw); err != nil {
+			return nil, nil, err
+		}
+		var e game.Event
+		if err := json.Unmarshal(raw, &e); err != nil {
+			return nil, nil, fmt.Errorf("unmarshal event: %w", err)
+		}
+		e.Seq = seq
+		events = append(events, e)
+	}
+
+	// Replay to get current state. MUST match api/server.go loadState:
+	// both parse shuffle_seed as a string. Float64 round-trips lose
+	// precision for seeds > 2^53, and (more importantly) if these two
+	// paths drift the deck shuffles diverge — the runner sees a
+	// game-in-progress while ApplyAction sees game_over, and the runner
+	// spins until MaxTurns.
+	var initial *game.GameState
+	var seed int64
+	if len(events) > 0 && events[0].Type == game.EventGameStart {
+		if payload, ok := events[0].Payload.(map[string]any); ok {
+			if s, ok := payload["shuffle_seed"].(string); ok {
+				seed, _ = strconv.ParseInt(s, 10, 64)
+			}
+		}
+	}
+	deckKeys := game.DeckFromStart(events, g.DeckKeys)
+	if len(deckKeys) > 0 {
+		initial = game.NewGameWithDeck(deckKeys, seed)
+	} else {
+		initial = game.NewGame()
+	}
+	game.ProcessAll(initial, events)
+
+	// Validate the turn execution
+	if err := game.ValidateTurn(initial, exec); err != nil {
+		return nil, nil, err
+	}
+
+	// Build the turn action event
+	turnEv := game.Event{
+		Type:    game.EventTurnAction,
+		Player:  player,
+		Detail:  "turn_action",
+		Payload: game.TurnActionPayload{
+			Partition: exec.Partition,
+			ExecOrder: exec.ExecOrder,
+		},
+	}
+
+	// Get next seq
+	var seq int
+	err = tx.QueryRow(ctx,
+		`SELECT COALESCE(MAX(seq), -1) + 1 FROM game_log WHERE game_id = $1`, gameID,
+	).Scan(&seq)
+	if err != nil {
+		return nil, nil, fmt.Errorf("get seq: %w", err)
+	}
+
+	// Append the event
+	turnEv.Seq = seq
+	payload, err := json.Marshal(turnEv)
+	if err != nil {
+		return nil, nil, fmt.Errorf("marshal event: %w", err)
+	}
+
+	_, err = tx.Exec(ctx,
+		`INSERT INTO game_log (game_id, seq, player, event_type, event_data) VALUES ($1, $2, $3, $4, $5)`,
+		gameID, seq, player, turnEv.Type, payload,
+	)
+	if err != nil {
+		return nil, nil, fmt.Errorf("insert event: %w", err)
+	}
+
+	// Process the turn
+	animEvents := game.ProcessTurn(initial, exec)
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, nil, fmt.Errorf("commit transaction: %w", err)
+	}
+
+	return initial, animEvents, nil
+}
+
 func hashPassword(pw string) string {
 	hash, err := bcrypt.GenerateFromPassword([]byte(pw), bcrypt.DefaultCost)
 	if err != nil {
